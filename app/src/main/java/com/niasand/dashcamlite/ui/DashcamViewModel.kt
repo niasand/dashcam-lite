@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.niasand.dashcamlite.net.WifiBinder
 import com.niasand.dashcamlite.protocol.CameraHost
+import com.niasand.dashcamlite.protocol.LiveAttempt
 import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.MediaKind
 import com.niasand.dashcamlite.protocol.ProtocolDetector
@@ -41,8 +42,9 @@ data class UiState(
     val settings: List<SettingItem> = emptyList(),
     val busy: Boolean = false,
     val liveUrl: String = "",
-    val liveCandidates: List<String> = emptyList(),
+    val liveAttempts: List<LiveAttempt> = emptyList(),
     val liveIndex: Int = 0,
+    val liveGeneration: Int = 0,
     val previewError: String? = null,
     val openFile: MediaFile? = null,
     val fileViewMode: FileViewMode = FileViewMode.PREVIEW,
@@ -119,9 +121,10 @@ class DashcamViewModel : ViewModel() {
                     sd = "${info.sdStatusText}${info.freeBytes?.let { " · 剩余 ${it / 1024 / 1024} MB" } ?: ""}",
                     recording = info.recording,
                     host = info.host,
-                    liveCandidates = DashcamRuntime.client?.liveCandidates().orEmpty(),
+                    liveAttempts = emptyList(),
                     liveIndex = 0,
-                    liveUrl = DashcamRuntime.client?.liveCandidates()?.firstOrNull().orEmpty(),
+                    liveGeneration = state.liveGeneration + 1,
+                    liveUrl = "",
                     previewError = null,
                 )
             }.onFailure {
@@ -281,23 +284,35 @@ class DashcamViewModel : ViewModel() {
             state = state.copy(previewError = "还没有连接记录仪，实时画面无法打开。")
             return
         }
+        state = state.copy(status = "正在让记录仪打开直播…", previewError = null, liveUrl = "")
         viewModelScope.launch {
-            val prepared = withContext(Dispatchers.IO) { runCatching { DashcamRuntime.prepareLive() } }
-            val urls = DashcamRuntime.client?.liveCandidates().orEmpty()
-            state = if (prepared.isFailure) {
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    wifi.hold()
+                    DashcamRuntime.openLive()
+                }
+            }
+            val attempts = prepared.getOrNull().orEmpty()
+            val first = attempts.firstOrNull()
+            state = if (prepared.isFailure || first == null) {
                 state.copy(
-                    previewError = describeFailure(state.vendor, state.host, "打开预览", prepared.exceptionOrNull()!!),
-                    liveCandidates = urls,
-                    liveUrl = urls.firstOrNull().orEmpty(),
+                    previewError = describeFailure(
+                        state.vendor,
+                        state.host,
+                        "打开预览",
+                        prepared.exceptionOrNull() ?: IllegalStateException("没有可用的画面地址"),
+                    ),
+                    liveAttempts = attempts,
+                    liveUrl = "",
                 )
             } else {
                 state.copy(
                     previewError = null,
-                    liveCandidates = urls,
+                    liveAttempts = attempts,
                     liveIndex = 0,
-                    liveUrl = urls.firstOrNull().orEmpty(),
-                    recording = true,
-                    status = "正在打开 ${urls.firstOrNull()?.substringBefore('?') ?: "画面"}",
+                    liveGeneration = state.liveGeneration + 1,
+                    liveUrl = first.url,
+                    status = "正在打开 ${first.url.substringBefore('?')}",
                 )
             }
         }
@@ -305,13 +320,14 @@ class DashcamViewModel : ViewModel() {
 
     fun previewFailed(message: String) {
         val next = state.liveIndex + 1
-        if (next < state.liveCandidates.size) {
-            val url = state.liveCandidates[next]
+        val attempt = state.liveAttempts.getOrNull(next)
+        if (attempt != null) {
             state = state.copy(
                 liveIndex = next,
-                liveUrl = url,
+                liveGeneration = state.liveGeneration + 1,
+                liveUrl = attempt.url,
                 previewError = null,
-                status = "这一路没有画面，改试 ${url.substringAfter("://").substringBefore('/')}",
+                status = "这一路没有画面，改试 ${attempt.url.substringAfter("://").substringBefore('/')}",
             )
         } else {
             state = state.copy(

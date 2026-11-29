@@ -109,6 +109,17 @@ class NovatekClient(
         startRecord()
     }
 
+    override fun openLiveView() {
+        // 先离开回放，再打开直播推流。2015 是联咏 MOVIE_LIVEVIEW_START。
+        // 这里不发 2001：有的固件一开始录像就把编码器从直播口挪走，画面就是黑的。
+        get(CMD_MODE, par = MODE_MOVIE)
+        runCatching { get(CMD_LIVEVIEW, par = "1") }
+    }
+
+    override fun liveFormat(): LiveFormat? = runCatching {
+        parseNovatekLiveFormat(get(CMD_LIVE_FMT))
+    }.getOrNull()
+
     override fun syncTime(now: Date) {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(now)
         val time = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(now)
@@ -153,7 +164,9 @@ class NovatekClient(
         const val CMD_WATERMARK = 2008
         const val CMD_GSENSOR = 2011
         const val CMD_RECORD_MODE = 2012
+        const val CMD_LIVEVIEW = 2015
         const val CMD_RECORD_STATUS = 2016
+        const val CMD_LIVE_FMT = 2019
         const val CMD_MODE = 3001
         const val CMD_SET_WIFI_NAME = 3003
         const val CMD_SET_WIFI_PW = 3004

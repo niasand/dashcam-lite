@@ -1,9 +1,9 @@
 package com.niasand.dashcamlite.ui
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,18 +50,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
-import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.MediaKind
-import com.niasand.dashcamlite.protocol.shouldDecodeAsImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
-import java.io.SequenceInputStream
 
 private enum class Tab(val label: String) { Connect("连接"), Preview("预览"), Files("文件"), Settings("设置") }
 
@@ -164,11 +162,14 @@ private fun PreviewScreen(state: UiState, model: DashcamViewModel, padding: Padd
         if (state.previewError != null) {
             Text(state.previewError, color = Color(0xFFFFB4A8))
         }
-        if (state.connected && state.liveUrl.isNotBlank() && state.previewError == null) {
+        val attempt = state.liveAttempts.getOrNull(state.liveIndex)
+        if (state.connected && attempt != null && state.liveUrl.isNotBlank() && state.previewError == null) {
             CameraPicture(
-                url = state.liveUrl,
+                url = attempt.url,
                 onError = model::previewFailed,
                 modifier = Modifier.fillMaxWidth().weight(1f),
+                rtpOverTcp = attempt.rtpOverTcp,
+                generation = state.liveGeneration,
             )
         } else {
             Text(
@@ -226,7 +227,9 @@ private fun FilesScreen(state: UiState, model: DashcamViewModel, padding: Paddin
         } else {
             FileNameList(state, model, Modifier.weight(1f))
         }
-        state.openFile?.let { file -> FilePreviewDialog(file) { model.showFile(null) } }
+        state.openFile?.let { file ->
+            FilePreviewDialog(file, state.vendor, state.host) { model.showFile(null) }
+        }
     }
 }
 
@@ -236,7 +239,7 @@ private fun FilePreviewGrid(state: UiState, model: DashcamViewModel, modifier: M
         items(state.files, key = { it.url }) { file ->
             Column(Modifier.clickable { model.showFile(file) }) {
                 BoxWithCheckbox(file, model) {
-                    FileThumb(file.thumbUrl ?: file.url, edge = 120)
+                    FileThumb(file, state.vendor, state.host, fill = true)
                 }
                 Text(file.name, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(fileMeta(file), color = Color(0xFF9BB4C8), maxLines = 2)
@@ -256,6 +259,7 @@ private fun FileNameList(state: UiState, model: DashcamViewModel, modifier: Modi
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(checked = file.url in state.selected, onCheckedChange = { model.toggle(file) })
+                FileThumb(file, state.vendor, state.host, fill = false)
                 Column(Modifier.weight(1f).clickable { model.showFile(file) }) {
                     Text(file.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(fileMeta(file), color = Color(0xFF9BB4C8))
@@ -268,7 +272,7 @@ private fun FileNameList(state: UiState, model: DashcamViewModel, modifier: Modi
 
 @Composable
 private fun BoxWithCheckbox(file: MediaFile, model: DashcamViewModel, thumb: @Composable () -> Unit) {
-    androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().height(120.dp)) {
+    Box(Modifier.fillMaxWidth().height(140.dp)) {
         thumb()
         Checkbox(
             checked = stateSelected(file, model),
@@ -297,46 +301,34 @@ private fun fileMeta(file: MediaFile): String {
 }
 
 @Composable
-private fun FileThumb(url: String, edge: Int = 64) {
-    var bitmap by remember(url) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    var error by remember(url) { mutableStateOf<String?>(null) }
-    LaunchedEffect(url) {
+private fun FileThumb(file: MediaFile, vendor: String, host: String, fill: Boolean) {
+    val context = LocalContext.current
+    var bitmap by remember(file.url, vendor) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var failed by remember(file.url, vendor) { mutableStateOf(false) }
+    LaunchedEffect(file.url, vendor, host) {
         val loaded = withContext(Dispatchers.IO) {
-            runCatching { decodeBoundedImage(url) }
+            ThumbLoader.load(context.cacheDir, vendor, host, file)
         }
-        loaded.onSuccess { bitmap = it }.onFailure { error = it.message }
+        if (loaded != null) bitmap = loaded.asImageBitmap() else failed = true
     }
-    when {
-        bitmap != null -> Image(bitmap!!, contentDescription = null, modifier = Modifier.size(edge.dp))
-        error != null && edge > 64 -> Text("预览失败：$error", color = Color(0xFFFFB4A8))
-    }
-}
-
-private fun decodeBoundedImage(url: String): androidx.compose.ui.graphics.ImageBitmap {
-    DashcamLink.client().newCall(
-        okhttp3.Request.Builder().url(url).header("Connection", "close").build(),
-    ).execute().use { response ->
-        if (response.code !in 200..299) error("HTTP ${response.code}")
-        val body = response.body ?: error("没有图片数据")
-        val length = body.contentLength().takeIf { it >= 0 }
-        body.byteStream().use { raw ->
-            val magic = ByteArray(8)
-            val read = raw.read(magic)
-            val sniffed = if (read > 0) magic.copyOf(read) else ByteArray(0)
-            if (!shouldDecodeAsImage(length, sniffed)) error("不是图片，已跳过以免占满内存")
-            val stream = SequenceInputStream(ByteArrayInputStream(sniffed), raw)
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = 4
-                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-            }
-            return BitmapFactory.decodeStream(stream, null, options)?.asImageBitmap()
-                ?: error("图片无法解码")
+    val shape = if (fill) Modifier.fillMaxSize() else Modifier.size(64.dp)
+    Box(shape, contentAlignment = Alignment.Center) {
+        val shown = bitmap
+        when {
+            shown != null -> Image(
+                shown,
+                contentDescription = file.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+            failed -> Text(if (fill) "无缩略图" else "无图", color = Color(0xFF9BB4C8), maxLines = 2)
+            else -> Text("…", color = Color(0xFF9BB4C8))
         }
     }
 }
 
 @Composable
-private fun FilePreviewDialog(file: MediaFile, onDismiss: () -> Unit) {
+private fun FilePreviewDialog(file: MediaFile, vendor: String, host: String, onDismiss: () -> Unit) {
     var playError by remember(file.url) { mutableStateOf<String?>(null) }
     val photo = file.name.endsWith(".jpg", true) || file.name.endsWith(".jpeg", true)
     AlertDialog(
@@ -346,12 +338,15 @@ private fun FilePreviewDialog(file: MediaFile, onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(file.url.substringAfter("://").substringBefore("/"), color = Color(0xFF9BB4C8))
                 if (photo) {
-                    FileThumb(file.url, edge = 220)
+                    Box(Modifier.fillMaxWidth().height(220.dp)) {
+                        FileThumb(file, vendor, host, fill = true)
+                    }
                 } else {
                     CameraPicture(
                         url = file.url,
                         onError = { playError = it },
-                        modifier = Modifier.fillMaxWidth().size(220.dp),
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        reportSilence = false,
                     )
                     if (playError != null) Text("播放失败：$playError", color = Color(0xFFFFB4A8))
                 }

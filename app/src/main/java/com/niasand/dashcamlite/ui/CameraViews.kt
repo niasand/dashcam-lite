@@ -4,7 +4,10 @@ package com.niasand.dashcamlite.ui
 
 import android.graphics.BitmapFactory
 import android.net.Network
+import android.view.LayoutInflater
+import android.widget.FrameLayout
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -13,7 +16,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -26,96 +31,150 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import androidx.compose.material3.Text
+import com.niasand.dashcamlite.R
 import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.JpegFrames
 import com.niasand.dashcamlite.protocol.LiveCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
-fun CameraPicture(url: String, onError: (String) -> Unit, modifier: Modifier = Modifier) {
+fun CameraPicture(
+    url: String,
+    onError: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    rtpOverTcp: Boolean = false,
+    generation: Int = 0,
+    reportSilence: Boolean = true,
+) {
     if (url.isBlank()) return
     if (LiveCatalog.isMjpeg(url)) {
-        MjpegPicture(url, onError, modifier)
+        MjpegPicture(url, onError, modifier, generation)
     } else {
-        StreamPicture(url, onError, modifier)
+        StreamPicture(url, onError, modifier, rtpOverTcp, generation, reportSilence)
     }
 }
 
 @Composable
-private fun StreamPicture(url: String, onError: (String) -> Unit, modifier: Modifier) {
+private fun StreamPicture(
+    url: String,
+    onError: (String) -> Unit,
+    modifier: Modifier,
+    rtpOverTcp: Boolean,
+    generation: Int,
+    reportSilence: Boolean,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val player = remember(url) {
-        ExoPlayer.Builder(context).build().apply {
-            val item = MediaItem.fromUri(url)
-            val source = if (url.startsWith("rtsp", true)) {
-                RtspMediaSource.Factory()
-                    .setForceUseRtpTcp(true)
-                    .setTimeoutMs(8_000)
-                    .createMediaSource(item)
-            } else {
-                ProgressiveMediaSource.Factory(BoundDataSource.Factory(DashcamLink.current()))
-                    .createMediaSource(item)
-            }
-            setMediaSource(source)
-            playWhenReady = true
-            prepare()
+    val player = remember(url, rtpOverTcp, generation) { ExoPlayer.Builder(context).build() }
+    val alive = remember(player) { AtomicBoolean(true) }
+    DisposableEffect(player) {
+        onDispose {
+            alive.set(false)
+            player.release()
         }
     }
-    DisposableEffect(player) {
+    LaunchedEffect(player) {
+        val reported = AtomicBoolean(false)
+        fun report(message: String) {
+            if (!alive.get() || !isActive) return
+            if (reported.compareAndSet(false, true)) onError(message)
+        }
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                onError(error.errorCodeName + " " + (error.message ?: "播放器错误") + " " + url)
+                report(error.errorCodeName + " " + (error.message ?: "播放器错误") + " " + url)
+            }
+
+            override fun onRenderedFirstFrame() {
+                reported.set(true)
             }
         }
         player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
+        val item = MediaItem.fromUri(url)
+        val source = if (url.startsWith("rtsp", true)) {
+            RtspMediaSource.Factory()
+                .setForceUseRtpTcp(rtpOverTcp)
+                .setTimeoutMs(6_000)
+                .createMediaSource(item)
+        } else {
+            ProgressiveMediaSource.Factory(BoundDataSource.Factory(DashcamLink.current()))
+                .createMediaSource(item)
+        }
+        player.setMediaSource(source)
+        player.playWhenReady = true
+        player.prepare()
+        try {
+            if (reportSilence) {
+                val showed = withTimeoutOrNull(6_000) {
+                    while (isActive && !reported.get()) {
+                        kotlinx.coroutines.delay(200)
+                    }
+                    reported.get()
+                }
+                if (showed != true) report("超时没有画面 $url")
+            } else {
+                while (isActive) {
+                    kotlinx.coroutines.delay(400)
+                }
+            }
+        } finally {
+            runCatching { player.removeListener(listener) }
         }
     }
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                this.player = player
-            }
+            val view = LayoutInflater.from(ctx).inflate(R.layout.live_player, null) as PlayerView
+            view.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            view.useController = false
+            view
         },
+        update = { it.player = player },
         modifier = modifier,
     )
 }
 
 @Composable
-private fun MjpegPicture(url: String, onError: (String) -> Unit, modifier: Modifier) {
-    var frame by remember(url) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(url) {
+private fun MjpegPicture(url: String, onError: (String) -> Unit, modifier: Modifier, generation: Int) {
+    var frame by remember(url, generation) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(url, generation) {
         val result = withContext(Dispatchers.IO) {
             runCatching {
+                var shown = false
                 val call = DashcamLink.client().newCall(
                     okhttp3.Request.Builder().url(url).header("Connection", "close").build(),
                 )
                 call.execute().use { response ->
-                    if (response.code !in 200..299) {
-                        error("HTTP ${response.code} $url")
-                    }
+                    if (response.code !in 200..299) error("HTTP ${response.code} $url")
                     val input = response.body?.byteStream() ?: error("没有画面数据 $url")
                     while (isActive) {
                         val jpeg = JpegFrames.next(input) ?: break
                         val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: continue
-                        frame = bitmap.asImageBitmap()
+                        val image = bitmap.asImageBitmap()
+                        withContext(Dispatchers.Main) { frame = image }
+                        shown = true
                     }
                 }
+                if (!shown) error("没有 JPEG 画面 $url")
             }
         }
-        result.onFailure { onError(it.message ?: "MJPEG 中断 $url") }
+        if (result.isFailure && isActive) onError(result.exceptionOrNull()?.message ?: "MJPEG 中断 $url")
     }
-    val shown = frame
-    if (shown != null) {
-        Image(shown, contentDescription = "记录仪画面", modifier = modifier.fillMaxSize())
+    Box(modifier, contentAlignment = Alignment.Center) {
+        val shown = frame
+        if (shown != null) {
+            Image(shown, contentDescription = "记录仪画面", modifier = Modifier.fillMaxSize())
+        } else {
+            Text("正在接收画面…", color = Color(0xFF9BB4C8))
+        }
     }
 }
 

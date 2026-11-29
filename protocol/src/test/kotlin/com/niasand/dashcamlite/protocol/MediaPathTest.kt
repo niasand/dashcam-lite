@@ -52,6 +52,38 @@ class MediaPathTest {
     }
 
     @Test
+    fun liveAttemptsPreferUdpThenMjpegWhenRtspIsAdvertised() {
+        val attempts = LiveCatalog.attempts("novatek", "192.168.1.254", rtspPortOpen = true, format = LiveFormat.RTSP)
+        assertEquals("rtsp://192.168.1.254/xxxx.mov", attempts[0].url)
+        assertFalse(attempts[0].rtpOverTcp)
+        assertEquals(attempts[0].url, attempts[1].url)
+        assertTrue(attempts[1].rtpOverTcp)
+        assertTrue(attempts[2].url.contains(":8192"))
+        assertFalse(attempts.drop(2).any { it.rtpOverTcp })
+    }
+
+    @Test
+    fun liveAttemptsStartWithMjpegWhenPort554IsClosed() {
+        val attempts = LiveCatalog.attempts("novatek", "192.168.1.254", rtspPortOpen = false, format = null)
+        assertTrue(attempts.first().url.contains(":8192"))
+        assertFalse(attempts.first().rtpOverTcp)
+        assertEquals(1, attempts.count { it.url.trimEnd('/').endsWith(":8192") })
+        val forced = LiveCatalog.attempts("novatek", "192.168.1.254", rtspPortOpen = true, format = LiveFormat.MJPEG)
+        assertTrue(forced.first().url.contains(":8192"))
+    }
+
+    @Test
+    fun oversizedJpegFrameIsDroppedInsteadOfBuffered() {
+        val padding = ByteArray(24)
+        padding[0] = 0xFF.toByte()
+        padding[1] = 0xD8.toByte()
+        val small = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x11, 0xFF.toByte(), 0xD9.toByte())
+        val frame = JpegFrames.next(ByteArrayInputStream(padding + small), maxBytes = 8)
+        assertEquals(5, frame!!.size)
+        assertEquals(0x11, frame[2].toInt() and 0xFF)
+    }
+
+    @Test
     fun jpegStreamReadsConsecutiveFrames() {
         val frame = byteArrayOf(0x00, 0xFF.toByte(), 0xD8.toByte(), 0x11, 0xFF.toByte(), 0xD9.toByte(), 0xFF.toByte(), 0xD8.toByte(), 0x22, 0xFF.toByte(), 0xD9.toByte())
         val input = ByteArrayInputStream(frame)
@@ -160,6 +192,59 @@ class MediaPathTest {
         val http = explainDownloadFailure("mstar", "192.72.1.1", "a.MOV", IllegalStateException("HTTP 404 http://192.72.1.1/a.MOV"))
         assertTrue(http.contains("404"))
         assertFalse(http.contains("内存不足"))
+    }
+
+    @Test
+    fun thumbPlanKeepsSmallJpegAndDoesNotLoadAVideo() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val ftyp = byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70)
+        assertEquals(ThumbPlan.INLINE, thumbPlan(80_000, jpeg))
+        assertEquals(ThumbPlan.PHOTO_FILE, thumbPlan(3L * 1024 * 1024, jpeg))
+        assertEquals(ThumbPlan.INLINE, thumbPlan(50_000_000, jpeg))
+        assertEquals(ThumbPlan.EMBEDDED, thumbPlan(50_000_000, ftyp))
+        assertEquals(ThumbPlan.SKIP, thumbPlan(null, byteArrayOf(0x00)))
+        val lyingButShort = jpeg + ByteArray(40) + byteArrayOf(0xFF.toByte(), 0xD9.toByte())
+        assertTrue(inlineImage(lyingButShort, prefixEof = false)!!.contentEquals(lyingButShort))
+        val truncated = jpeg + ByteArray(80)
+        assertEquals(null, inlineImage(truncated, prefixEof = false))
+        val embedded = ftyp + ByteArray(30) + jpeg + ByteArray(90) + byteArrayOf(0xFF.toByte(), 0xD9.toByte()) + ftyp
+        val found = findEmbeddedJpeg(embedded)
+        assertTrue(found != null && isJpegMagic(found) && jpegHasEoi(found))
+        assertTrue(found!!.size < embedded.size)
+        assertEquals(8, thumbSampleSize(4000, 3000, 240))
+        assertEquals(1, thumbSampleSize(320, 240, 240))
+    }
+
+    @Test
+    fun novatekThumbUrlsTryTheThumbnailCommandBeforeTheWholeFile() {
+        val file = MediaFile(
+            name = "a.MOV",
+            remotePath = "A:\\CARDV\\MOVIE\\a.MOV",
+            url = "http://192.168.1.254/CARDV/MOVIE/a.MOV",
+            thumbUrl = "http://192.168.1.254/CARDV/MOVIE/a.MOV?custom=1&cmd=4001",
+            size = 50_000_000,
+            time = "",
+            kind = MediaKind.NORMAL,
+        )
+        val urls = thumbCandidates("novatek", "192.168.1.254", file)
+        assertEquals(file.thumbUrl, urls[0])
+        assertTrue(urls[1].contains("cmd=4001&str=A:\\CARDV\\MOVIE\\a.MOV"))
+        assertEquals(file.url, urls.last())
+    }
+
+    @Test
+    fun boundedReadStopsAtTheCap() {
+        val payload = ByteArray(20 * 1024) { it.toByte() }
+        val shortRead = readAtMost(ByteArrayInputStream(payload), 3000)
+        assertEquals(3000, shortRead.bytes.size)
+        assertFalse(shortRead.eof)
+        val all = readAtMost(ByteArrayInputStream(payload), 30 * 1024)
+        assertEquals(payload.size, all.bytes.size)
+        assertTrue(all.eof)
+        val output = java.io.ByteArrayOutputStream()
+        val copied = ChunkCopy.copyAtMost(ByteArrayInputStream(payload), output, 10 * 1024L)
+        assertEquals(10 * 1024L, copied)
+        assertTrue(output.size() <= 10 * 1024)
     }
 
     @Test

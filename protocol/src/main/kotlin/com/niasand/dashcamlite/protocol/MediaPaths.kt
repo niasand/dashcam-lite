@@ -122,29 +122,80 @@ object LiveCatalog {
         val lower = url.lowercase()
         return lower.startsWith("http") && (":8192" in lower || lower.contains("mjpeg") || lower.contains("action=stream"))
     }
+
+    /**
+     * 播放顺序。
+     * 记录仪的 RTP 多数只走 UDP。先强行 TCP 时，会话能建立但没有图像，Surface 就一直是黑的。
+     * 所以优先 RTSP 时：先 UDP，再同一地址的 TCP，接着立刻试 MJPEG，最后才是其余 RTSP。
+     * 设备声明 MJPEG，或 554 端口没开时，直接从 MJPEG 开始。
+     */
+    fun attempts(
+        vendor: String,
+        host: String,
+        rtspPortOpen: Boolean,
+        format: LiveFormat? = null,
+    ): List<LiveAttempt> {
+        val urls = of(vendor, host)
+        val mjpeg = urls.filter { isMjpeg(it) }.distinctBy { it.trimEnd('/') }
+        val rtsp = urls.filter { it.startsWith("rtsp", true) }.distinct()
+        val preferMjpeg = format == LiveFormat.MJPEG || (format == null && !rtspPortOpen)
+        if (preferMjpeg) {
+            return mjpeg.map { LiveAttempt(it, rtpOverTcp = false) } +
+                rtsp.map { LiveAttempt(it, rtpOverTcp = false) }
+        }
+        val first = rtsp.firstOrNull()
+        return buildList {
+            if (first != null) {
+                add(LiveAttempt(first, rtpOverTcp = false))
+                add(LiveAttempt(first, rtpOverTcp = true))
+            }
+            mjpeg.forEach { add(LiveAttempt(it, rtpOverTcp = false)) }
+            rtsp.drop(1).forEach { add(LiveAttempt(it, rtpOverTcp = false)) }
+        }
+    }
+}
+
+enum class LiveFormat { RTSP, MJPEG }
+
+data class LiveAttempt(val url: String, val rtpOverTcp: Boolean = false)
+
+/** 联咏 cmd=2019 的 Value：0 是 HTTP MJPEG，1 是 RTSP。没有 Value 就不猜。 */
+fun parseNovatekLiveFormat(xml: String): LiveFormat? = when (XmlSnips.first(xml, "Value")?.trim()?.toIntOrNull()) {
+    0 -> LiveFormat.MJPEG
+    1 -> LiveFormat.RTSP
+    else -> null
 }
 
 object JpegFrames {
-    /** 从 MJPEG 或连续 JPEG 流里取出下一帧。 */
-    fun next(input: InputStream): ByteArray? {
+    const val MAX_FRAME_BYTES = 1024 * 1024
+
+    /** 从 MJPEG 或连续 JPEG 流里取出下一帧。单帧超过 [maxBytes] 就丢掉，避免把录像读进内存。 */
+    fun next(input: InputStream, maxBytes: Int = MAX_FRAME_BYTES): ByteArray? {
         val out = ByteArrayOutputStream()
         var prev = -1
         var started = false
-        while (true) {
+        var discarded = 0
+        while (discarded < 4) {
             val current = input.read()
-            if (current < 0) return if (started && out.size() > 4) out.toByteArray() else null
+            if (current < 0) return if (started && out.size() in 5..maxBytes) out.toByteArray() else null
             if (!started) {
                 if (prev == 0xFF && current == 0xD8) {
                     started = true
+                    out.reset()
                     out.write(0xFF)
                     out.write(0xD8)
                 }
+            } else if (out.size() >= maxBytes) {
+                started = false
+                out.reset()
+                discarded++
             } else {
                 out.write(current)
                 if (prev == 0xFF && current == 0xD9) return out.toByteArray()
             }
             prev = current
         }
+        return null
     }
 }
 

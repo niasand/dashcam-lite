@@ -29,6 +29,24 @@ object ChunkCopy {
         }
         return total
     }
+
+    /** 和 [copy] 一样按小块读，但写满 [maxBytes] 就停，不会把后续内容拉进内存。 */
+    fun copyAtMost(input: InputStream, output: OutputStream, maxBytes: Long, onBytes: (Long) -> Unit = {}): Long {
+        if (maxBytes <= 0L) return 0L
+        val buffer = ByteArray(BUFFER_BYTES)
+        var total = 0L
+        while (total < maxBytes) {
+            val want = minOf(BUFFER_BYTES.toLong(), maxBytes - total).toInt()
+            val read = input.read(buffer, 0, want)
+            if (read < 0) break
+            if (read > 0) {
+                output.write(buffer, 0, read)
+                total += read
+                onBytes(total)
+            }
+        }
+        return total
+    }
 }
 
 class FileDownloader(private val http: HttpTransport) {

@@ -170,6 +170,18 @@ interface DashcamClient {
     fun delete(file: MediaFile)
     fun liveUrl(): String
     fun liveCandidates(): List<String> = LiveCatalog.of(vendor, host)
+
+    /**
+     * 打开实时画面。默认回到录像模式。
+     * 联咏要额外发直播开始，否则 RTSP / 8192 口没有图像，播放器一直是黑的。
+     */
+    fun openLiveView() {
+        resumeRecording()
+    }
+
+    /** 设备若能告诉预览是 RTSP 还是 MJPEG，就按它选地址。不知道则返回 null。 */
+    fun liveFormat(): LiveFormat? = null
+
     fun enterPlayback()
     fun startRecord()
     fun stopRecord()

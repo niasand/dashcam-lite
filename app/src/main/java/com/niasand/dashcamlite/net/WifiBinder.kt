@@ -105,6 +105,12 @@ class WifiBinder(context: Context) {
         return gateway to own
     }
 
+    /** 预览开始前再绑一次。ExoPlayer 的 RTSP 套接字不走 OkHttp，只认进程绑定。 */
+    fun hold() {
+        val network = DashcamLink.current() ?: return
+        connectivity.bindProcessToNetwork(network)
+    }
+
     fun release(reason: String) {
         callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         callback = null

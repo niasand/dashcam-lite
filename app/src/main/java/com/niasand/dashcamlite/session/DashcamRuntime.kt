@@ -7,6 +7,9 @@ import com.niasand.dashcamlite.protocol.FileDownloader
 import com.niasand.dashcamlite.protocol.DeviceInfo
 import com.niasand.dashcamlite.protocol.JieliClient
 import com.niasand.dashcamlite.protocol.MediaFile
+import com.niasand.dashcamlite.protocol.LiveAttempt
+import com.niasand.dashcamlite.protocol.LiveCatalog
+import com.niasand.dashcamlite.protocol.LiveFormat
 import com.niasand.dashcamlite.protocol.MediaKind
 import com.niasand.dashcamlite.protocol.NovatekClient
 import com.niasand.dashcamlite.protocol.ProtocolDetector
@@ -63,12 +66,46 @@ object DashcamRuntime {
         return list
     }
 
-    /** 预览前回到录像模式，否则记录仪停在回放模式时没有实时画面。 */
-    fun prepareLive() {
+    /**
+     * 打开直播推流，再决定先播哪一路。
+     * 播放器要等这条命令完成后再创建，否则第一路 RTSP 在推流开始前就连上，画面是黑的，
+     * 而且地址没变时播放器不会重开。
+     */
+    fun openLive(): List<LiveAttempt> = withPausedHeartbeat {
         val current = requireClient()
-        current.resumeRecording()
+        current.openLiveView()
         inPlayback = false
+        val format = runCatching { current.liveFormat() }.getOrNull()
+        val hostOnly = current.host.substringBefore(':')
+        val portOpen = when (format) {
+            LiveFormat.RTSP -> true
+            LiveFormat.MJPEG -> false
+            null -> rtspReachable(hostOnly)
+        }
+        LiveCatalog.attempts(current.vendor, current.host, portOpen, format)
     }
+
+    /** 缩略图和心跳抢同一个 HTTP 服务时，记录仪会回错误页或把整段录像当成缩略图。 */
+    fun <T> withPausedHeartbeat(block: () -> T): T {
+        val already = pauseHeartbeat.getAndSet(true)
+        val deadline = System.currentTimeMillis() + 8_000
+        while (heartbeatInFlight.get() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(30)
+        }
+        try {
+            return block()
+        } finally {
+            if (!already) pauseHeartbeat.set(false)
+        }
+    }
+
+    private fun rtspReachable(host: String): Boolean = runCatching {
+        Socket().use { socket ->
+            DashcamLink.current()?.bindSocket(socket)
+            socket.connect(InetSocketAddress(host, 554), 700)
+        }
+        true
+    }.getOrDefault(false)
 
     fun enterFiles() {
         val current = requireClient()

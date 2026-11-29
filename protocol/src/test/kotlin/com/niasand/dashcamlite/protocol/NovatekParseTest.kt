@@ -69,6 +69,39 @@ class NovatekParseTest {
     }
 
     @Test
+    fun liveViewStartsTheStreamWithoutTogglingRecord() {
+        val http = RecordingTransport()
+        val client = NovatekClient("192.168.1.254", http)
+        client.openLiveView()
+        assertEquals(
+            listOf(
+                "http://192.168.1.254/?custom=1&cmd=3001&par=1",
+                "http://192.168.1.254/?custom=1&cmd=2015&par=1",
+            ),
+            http.urls,
+        )
+        assertTrue(http.urls.none { it.contains("cmd=2001") })
+    }
+
+    @Test
+    fun liveFormatValueSelectsRtspOrMjpeg() {
+        assertEquals(
+            LiveFormat.MJPEG,
+            parseNovatekLiveFormat("<Function><Cmd>2019</Cmd><Status>0</Status><Value>0</Value></Function>"),
+        )
+        assertEquals(LiveFormat.RTSP, parseNovatekLiveFormat("<Function><Value>1</Value></Function>"))
+        assertEquals(null, parseNovatekLiveFormat("<Function><Status>0</Status></Function>"))
+        val http = RecordingTransport { url ->
+            if (url.contains("cmd=2019")) {
+                "<Function><Cmd>2019</Cmd><Status>0</Status><Value>0</Value></Function>"
+            } else {
+                RecordingTransport.defaultOk(url)
+            }
+        }
+        assertEquals(LiveFormat.MJPEG, NovatekClient("192.168.1.254", http).liveFormat())
+    }
+
+    @Test
     fun playbackModeStopsIntoModeTwo() {
         val http = RecordingTransport()
         NovatekClient("192.168.1.254", http).enterPlayback()
