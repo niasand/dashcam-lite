@@ -90,17 +90,32 @@ class NovatekClient(
     }
 
     override fun enterPlayback() {
-        get(CMD_MODE, par = MODE_PLAYBACK)
+        // 直播推流占着编码器时，回放和下载都会一直等到超时。
+        runCatching { get(CMD_LIVEVIEW, par = "0") }
+        getOk(CMD_MODE, MODE_PLAYBACK, "进入回放")
     }
 
     override fun startRecord() {
-        get(CMD_MODE, par = MODE_MOVIE)
-        get(CMD_RECORD, par = "1")
+        getOk(CMD_MODE, MODE_MOVIE, "切换录像模式")
+        getOk(CMD_RECORD, "1", "开始录像")
     }
 
     override fun stopRecord() {
-        get(CMD_MODE, par = MODE_MOVIE)
-        get(CMD_RECORD, par = "0")
+        // 先关直播，再回到录像模式，最后 par=0。只发 2001 时，直播中的固件会忽略停止。
+        runCatching { get(CMD_LIVEVIEW, par = "0") }
+        getOk(CMD_MODE, MODE_MOVIE, "切换录像模式")
+        getOk(CMD_RECORD, "0", "停止录像")
+        val status = get(CMD_RECORD_STATUS)
+        if (stillRecording(status) == true) {
+            val value = XmlSnips.first(status, "Value") ?: "?"
+            error("停止后记录仪仍在录像（状态 $value）")
+        }
+    }
+
+    private fun getOk(cmd: Int, par: String, action: String): String {
+        val xml = get(cmd, par = par)
+        requireCommandOk(xml, action)
+        return xml
     }
 
     override fun resumeRecording() {

@@ -56,8 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.MediaKind
+import com.niasand.dashcamlite.protocol.explainOperation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -228,7 +230,7 @@ private fun FilesScreen(state: UiState, model: DashcamViewModel, padding: Paddin
             FileNameList(state, model, Modifier.weight(1f))
         }
         state.openFile?.let { file ->
-            FilePreviewDialog(file, state.vendor, state.host) { model.showFile(null) }
+            FilePreviewDialog(file, state.vendor, state.host, model) { model.showFile(null) }
         }
     }
 }
@@ -328,32 +330,72 @@ private fun FileThumb(file: MediaFile, vendor: String, host: String, fill: Boole
 }
 
 @Composable
-private fun FilePreviewDialog(file: MediaFile, vendor: String, host: String, onDismiss: () -> Unit) {
+private fun FilePreviewDialog(
+    file: MediaFile,
+    vendor: String,
+    host: String,
+    model: DashcamViewModel,
+    onDismiss: () -> Unit,
+) {
     var playError by remember(file.url) { mutableStateOf<String?>(null) }
-    val photo = file.name.endsWith(".jpg", true) || file.name.endsWith(".jpeg", true)
+    var localPath by remember(file.url) { mutableStateOf<String?>(null) }
+    var progress by remember(file.url) { mutableStateOf(0f) }
+    val photo = file.kind == MediaKind.PHOTO ||
+        file.name.endsWith(".jpg", true) ||
+        file.name.endsWith(".jpeg", true)
+    LaunchedEffect(file.url) {
+        val staged = runCatching { model.stageForPreview(file) { progress = it } }
+        staged.onSuccess { localPath = it }.onFailure {
+            playError = explainOperation("预览 ${file.name}", vendor.ifBlank { "未知" }, host, it, DashcamLink.bound())
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(file.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(file.url.substringAfter("://").substringBefore("/"), color = Color(0xFF9BB4C8))
-                if (photo) {
-                    Box(Modifier.fillMaxWidth().height(220.dp)) {
-                        FileThumb(file, vendor, host, fill = true)
+                val path = localPath
+                when {
+                    playError != null -> Text(playError!!, color = Color(0xFFFFB4A8))
+                    path == null -> {
+                        Text("正在从记录仪读取，准备预览… ${(progress * 100).toInt()}%", color = Color(0xFF9BB4C8))
+                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                     }
-                } else {
-                    CameraPicture(
-                        url = file.url,
-                        onError = { playError = it },
+                    photo -> LocalPhoto(path)
+                    else -> CameraPicture(
+                        url = java.io.File(path).toURI().toString(),
+                        onError = { playError = "播放失败：$it" },
                         modifier = Modifier.fillMaxWidth().height(220.dp),
                         reportSilence = false,
                     )
-                    if (playError != null) Text("播放失败：$playError", color = Color(0xFFFFB4A8))
                 }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
+}
+
+@Composable
+private fun LocalPhoto(path: String) {
+    var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var error by remember(path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(path) {
+        val decoded = withContext(Dispatchers.IO) { ThumbLoader.decodeFile(java.io.File(path)) }
+        if (decoded != null) bitmap = decoded.asImageBitmap() else error = "照片无法解码"
+    }
+    Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+        when {
+            bitmap != null -> Image(
+                bitmap!!,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+            )
+            error != null -> Text(error!!, color = Color(0xFFFFB4A8))
+            else -> Text("正在显示照片…", color = Color(0xFF9BB4C8))
+        }
+    }
 }
 
 @Composable

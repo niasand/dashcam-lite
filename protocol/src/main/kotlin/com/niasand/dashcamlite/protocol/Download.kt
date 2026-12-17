@@ -77,6 +77,7 @@ class FileDownloader(private val http: HttpTransport) {
                 return url
             } catch (error: Throwable) {
                 last = error
+                if (!shouldRetryDownload(error)) break
             }
         }
         val tried = targets.joinToString(" | ") { it.substringBefore('?') }

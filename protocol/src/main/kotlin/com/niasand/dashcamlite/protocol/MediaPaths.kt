@@ -204,16 +204,74 @@ fun describeFailure(vendor: String, host: String, action: String, error: Throwab
     return "${action}失败（${vendor} @ ${host}）：${detail}"
 }
 
-fun explainDownloadFailure(vendor: String, host: String, name: String, error: Throwable): String {
+fun commandStatus(xml: String): Int? = XmlSnips.first(xml, "Status")?.trim()?.toIntOrNull()
+
+/** 联咏命令的 Status 为 0 才算成功。没有 Status 时不猜，留给调用方看正文。 */
+fun requireCommandOk(xml: String, action: String) {
+    val status = commandStatus(xml)
+    if (status != null && status != 0) error("${action}被拒绝（状态 $status）")
+}
+
+/** cmd=2016 的 Value 大于 0 表示仍在录像。 */
+fun stillRecording(xml: String): Boolean? =
+    XmlSnips.first(xml, "Value")?.trim()?.toIntOrNull()?.let { it > 0 }
+
+fun isTimeout(error: Throwable): Boolean {
+    return generateSequence(error) { it.cause }.any { cause ->
+        cause is java.net.SocketTimeoutException ||
+            cause.message?.contains("timeout", true) == true ||
+            cause.message?.contains("timed out", true) == true
+    }
+}
+
+/**
+ * 超时多半是记录仪没响应，或者请求跑到了蜂窝网络。
+ * 这时再换一串地址只会把同一次超时乘上去，所以停下来把原因显示出来。
+ */
+fun shouldRetryDownload(error: Throwable): Boolean {
+    if (isTimeout(error)) return false
+    val text = generateSequence(error) { it.cause }.mapNotNull { it.message }.joinToString(" ")
+    if (text.contains("未绑定")) return false
+    if (text.contains("内存不足") || text.contains("存储空间不足")) return false
+    return true
+}
+
+fun wifiBindPhrase(wifiBound: Boolean): String =
+    if (wifiBound) "已绑定记录仪 Wi-Fi" else "未绑定记录仪 Wi-Fi，流量可能走了蜂窝网络"
+
+fun explainOperation(
+    action: String,
+    vendor: String,
+    host: String,
+    error: Throwable,
+    wifiBound: Boolean,
+): String {
+    val detail = generateSequence(error) { it.cause }.mapNotNull { it.message }.firstOrNull()?.take(180)
+        ?: error.javaClass.simpleName
+    val why = if (isTimeout(error)) "超时" else detail
+    return "${action}失败（$why，${wifiBindPhrase(wifiBound)}，$vendor @ $host）"
+}
+
+fun explainDownloadFailure(
+    vendor: String,
+    host: String,
+    name: String,
+    error: Throwable,
+    wifiBound: Boolean = true,
+): String {
     val chain = generateSequence(error) { it.cause }.toList()
     val storage = chain.any { isStorageFull(it) }
     val oom = chain.any { it is OutOfMemoryError }
     return when {
         oom -> "内存不足，没能保存「$name」。下载已改为分块写入，请关掉其他应用后再试。（$vendor @ $host）"
         storage -> "手机存储空间不足，无法保存「$name」。（$vendor @ $host）"
-        else -> describeFailure(vendor, host, "下载 $name", error)
+        isTimeout(error) -> "下载「$name」超时（${wifiBindPhrase(wifiBound)}，$vendor @ $host）"
+        else -> explainOperation("下载 $name", vendor, host, error, wifiBound)
     }
 }
+
+/** 用户已经按下停止后，退到后台不能再自动开录。 */
+fun allowAutoResume(userStopped: Boolean): Boolean = !userStopped
 
 fun isStorageFull(error: Throwable): Boolean {
     val message = error.message.orEmpty()

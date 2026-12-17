@@ -42,9 +42,10 @@ class WifiBinder(context: Context) {
             }
 
             override fun onLost(network: Network) {
-                if (DashcamLink.current() == network) DashcamLink.set(null)
+                if (DashcamLink.current() != network) return
+                DashcamLink.set(null)
                 connectivity.bindProcessToNetwork(null)
-                main.post { onLost("记录仪 Wi-Fi 已断开") }
+                if (!reclaim(except = network)) main.post { onLost("记录仪 Wi-Fi 已断开") }
             }
         }
         callback = created
@@ -78,9 +79,10 @@ class WifiBinder(context: Context) {
             }
 
             override fun onLost(network: Network) {
-                if (DashcamLink.current() == network) DashcamLink.set(null)
+                if (DashcamLink.current() != network) return
+                DashcamLink.set(null)
                 connectivity.bindProcessToNetwork(null)
-                main.post { onLost("热点 $ssid 已断开") }
+                if (!reclaim(except = network)) main.post { onLost("热点 $ssid 已断开") }
             }
         }
         callback = created
@@ -107,8 +109,24 @@ class WifiBinder(context: Context) {
 
     /** 预览开始前再绑一次。ExoPlayer 的 RTSP 套接字不走 OkHttp，只认进程绑定。 */
     fun hold() {
-        val network = DashcamLink.current() ?: return
-        connectivity.bindProcessToNetwork(network)
+        reclaim()
+    }
+
+    /**
+     * 优先绑没有互联网校验的那块 Wi-Fi，那就是记录仪热点。
+     * 已经绑定的网卡只重复 bindProcessToNetwork，避免指令改走蜂窝后超时。
+     */
+    fun reclaim(except: Network? = null): Boolean {
+        val current = DashcamLink.current()
+        if (current != null && current != except) {
+            connectivity.bindProcessToNetwork(current)
+            return true
+        }
+        val wifi = connectivity.allNetworks.filter { it != except && isWifi(it) }
+        val dashcam = wifi.firstOrNull { !isValidated(it) } ?: wifi.firstOrNull() ?: return false
+        DashcamLink.set(dashcam)
+        connectivity.bindProcessToNetwork(dashcam)
+        return true
     }
 
     fun release(reason: String) {
@@ -116,6 +134,16 @@ class WifiBinder(context: Context) {
         callback = null
         DashcamLink.set(null)
         connectivity.bindProcessToNetwork(null)
+    }
+
+    private fun isWifi(network: Network): Boolean {
+        val caps = connectivity.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    private fun isValidated(network: Network): Boolean {
+        val caps = connectivity.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     private fun gateway(network: Network): String? {

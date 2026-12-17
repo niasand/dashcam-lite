@@ -33,7 +33,7 @@ object ThumbLoader {
         synchronized(gate) {
             for (url in urls) {
                 val bitmap = runCatching {
-                    DashcamRuntime.withPausedHeartbeat { fetch(cacheDir, url) }
+                    DashcamRuntime.withCamera { fetch(cacheDir, url) }
                 }.getOrNull()
                 if (bitmap != null) return bitmap
             }
@@ -95,7 +95,7 @@ object ThumbLoader {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
 
-    private fun decodeFile(file: File): Bitmap? {
+    fun decodeFile(file: File): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         val options = BitmapFactory.Options().apply {

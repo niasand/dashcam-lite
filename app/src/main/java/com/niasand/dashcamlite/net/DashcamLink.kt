@@ -22,23 +22,30 @@ object DashcamLink {
 
     fun current(): Network? = bound.get()
 
-    fun transport(): HttpTransport = OkHttpTransport(client())
+    fun bound(): Boolean = bound.get() != null
 
-    fun client(): OkHttpClient {
-        val network = bound.get()
+    /** 短指令。读超时要短，否则停止录像会和心跳一起挂住。 */
+    fun transport(): HttpTransport = OkHttpTransport(client(readSeconds = 12, callSeconds = 18))
+
+    /** 文件正文。不设整段 call 超时，读超时只限制两段数据之间的空隙。 */
+    fun fileTransport(): HttpTransport = OkHttpTransport(client(readSeconds = 45, callSeconds = 0))
+
+    fun client(): OkHttpClient = client(readSeconds = 20, callSeconds = 0)
+
+    private fun client(readSeconds: Long, callSeconds: Long): OkHttpClient {
+        val network = bound.get() ?: error("未绑定记录仪 Wi-Fi，请求会走蜂窝网络并超时")
         val seconds = TimeUnit.SECONDS
         val builder = OkHttpClient.Builder()
-            .connectTimeout(10, seconds)
-            .readTimeout(120, seconds)
-            .writeTimeout(60, seconds)
-            .retryOnConnectionFailure(true)
-        if (network != null) {
-            builder.socketFactory(network.socketFactory)
-            builder.dns(object : Dns {
+            .connectTimeout(8, seconds)
+            .readTimeout(readSeconds, seconds)
+            .writeTimeout(20, seconds)
+            .retryOnConnectionFailure(false)
+            .socketFactory(network.socketFactory)
+            .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> =
                     network.getAllByName(hostname).toList()
             })
-        }
+        if (callSeconds > 0) builder.callTimeout(callSeconds, seconds)
         return builder.build()
     }
 }

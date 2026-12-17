@@ -102,10 +102,53 @@ class NovatekParseTest {
     }
 
     @Test
-    fun playbackModeStopsIntoModeTwo() {
+    fun playbackModeStopsLiveViewThenEntersModeTwo() {
         val http = RecordingTransport()
         NovatekClient("192.168.1.254", http).enterPlayback()
-        assertEquals("http://192.168.1.254/?custom=1&cmd=3001&par=2", http.urls.single())
+        assertEquals(
+            listOf(
+                "http://192.168.1.254/?custom=1&cmd=2015&par=0",
+                "http://192.168.1.254/?custom=1&cmd=3001&par=2",
+            ),
+            http.urls,
+        )
+    }
+
+    @Test
+    fun stopRecordClosesLiveViewAndChecksThatRecordingEnded() {
+        val http = RecordingTransport { url ->
+            if (url.contains("cmd=2016")) {
+                "<Function><Cmd>2016</Cmd><Status>0</Status><Value>0</Value></Function>"
+            } else {
+                RecordingTransport.defaultOk(url)
+            }
+        }
+        NovatekClient("192.168.1.254", http).stopRecord()
+        assertEquals(
+            listOf(
+                "http://192.168.1.254/?custom=1&cmd=2015&par=0",
+                "http://192.168.1.254/?custom=1&cmd=3001&par=1",
+                "http://192.168.1.254/?custom=1&cmd=2001&par=0",
+                "http://192.168.1.254/?custom=1&cmd=2016",
+            ),
+            http.urls,
+        )
+    }
+
+    @Test
+    fun stopRecordFailsWhenTheCameraStaysInRecord() {
+        val http = RecordingTransport { url ->
+            if (url.contains("cmd=2016")) {
+                "<Function><Cmd>2016</Cmd><Status>0</Status><Value>1</Value></Function>"
+            } else if (url.contains("cmd=2001")) {
+                "<Function><Cmd>2001</Cmd><Status>-7</Status></Function>"
+            } else {
+                RecordingTransport.defaultOk(url)
+            }
+        }
+        val error = runCatching { NovatekClient("192.168.1.254", http).stopRecord() }.exceptionOrNull()
+        assertTrue(error!!.message!!.contains("状态 -7"))
+        assertTrue(http.urls.none { it.contains("cmd=2016") })
     }
 
     @Test

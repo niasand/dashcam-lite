@@ -12,8 +12,9 @@ import com.niasand.dashcamlite.protocol.LiveAttempt
 import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.MediaKind
 import com.niasand.dashcamlite.protocol.ProtocolDetector
-import com.niasand.dashcamlite.protocol.describeFailure
+import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.explainDownloadFailure
+import com.niasand.dashcamlite.protocol.explainOperation
 import com.niasand.dashcamlite.protocol.SettingItem
 import com.niasand.dashcamlite.service.ConnectionService
 import com.niasand.dashcamlite.session.DashcamRuntime
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class DownloadRow(val name: String, val progress: Float, val done: Boolean, val error: String?)
 
@@ -64,6 +66,7 @@ class DashcamViewModel : ViewModel() {
         wifi = WifiBinder(app)
         gallery = GalleryStore(app)
         viewModes = FileViewModeStore(app)
+        DashcamRuntime.beforeLink = { wifi.reclaim() }
         viewModelScope.launch {
             viewModes.mode.collect { mode ->
                 state = state.copy(fileViewMode = mode)
@@ -151,8 +154,10 @@ class DashcamViewModel : ViewModel() {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    DashcamRuntime.enterFiles()
-                    DashcamRuntime.refreshFiles(kind)
+                    DashcamRuntime.withCamera {
+                        DashcamRuntime.enterPlaybackHolding()
+                        DashcamRuntime.refreshFiles(kind)
+                    }
                 }
             }
             result.onSuccess { files ->
@@ -165,7 +170,13 @@ class DashcamViewModel : ViewModel() {
             }.onFailure {
                 state = state.copy(
                     busy = false,
-                    status = describeFailure(state.vendor.ifBlank { "未知" }, state.host, "读取文件", it),
+                    status = explainOperation(
+                        "读取文件",
+                        state.vendor.ifBlank { "未知" },
+                        state.host,
+                        it,
+                        DashcamLink.bound(),
+                    ),
                 )
             }
         }
@@ -191,7 +202,10 @@ class DashcamViewModel : ViewModel() {
                         DashcamRuntime.withQuietLink {
                             DashcamRuntime.fetchToFile(file, partial) { done, total ->
                                 val progress = if (total <= 0) 0f else done.toFloat() / total.coerceAtLeast(done)
-                                rows[index] = rows[index].copy(progress = progress)
+                                viewModelScope.launch(Dispatchers.Main) {
+                                    rows[index] = rows[index].copy(progress = progress)
+                                    state = state.copy(downloads = rows.toList())
+                                }
                             }
                             gallery.publish(file, partial)
                         }
@@ -209,6 +223,7 @@ class DashcamViewModel : ViewModel() {
                             state.host,
                             file.name,
                             result.exceptionOrNull() ?: IllegalStateException("未知错误"),
+                            DashcamLink.bound(),
                         ),
                     )
                 }
@@ -241,12 +256,22 @@ class DashcamViewModel : ViewModel() {
             val start = !state.recording
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    if (start) DashcamRuntime.client?.startRecord() else DashcamRuntime.client?.stopRecord()
+                    if (start) DashcamRuntime.startRecording() else DashcamRuntime.stopRecording()
                 }
             }
             state = if (result.isSuccess) {
                 state.copy(recording = start, status = if (start) "已开始录像" else "已停止录像")
-            } else state.copy(status = result.exceptionOrNull()?.message ?: "录像指令失败")
+            } else {
+                state.copy(
+                    status = explainOperation(
+                        if (start) "开始录像" else "停止录像",
+                        state.vendor.ifBlank { "未知" },
+                        state.host,
+                        result.exceptionOrNull() ?: IllegalStateException("录像指令失败"),
+                        DashcamLink.bound(),
+                    ),
+                )
+            }
         }
     }
 
@@ -296,11 +321,12 @@ class DashcamViewModel : ViewModel() {
             val first = attempts.firstOrNull()
             state = if (prepared.isFailure || first == null) {
                 state.copy(
-                    previewError = describeFailure(
-                        state.vendor,
-                        state.host,
+                    previewError = explainOperation(
                         "打开预览",
+                        state.vendor.ifBlank { "未知" },
+                        state.host,
                         prepared.exceptionOrNull() ?: IllegalStateException("没有可用的画面地址"),
+                        DashcamLink.bound(),
                     ),
                     liveAttempts = attempts,
                     liveUrl = "",
@@ -338,6 +364,26 @@ class DashcamViewModel : ViewModel() {
 
     fun showFile(file: MediaFile?) {
         state = state.copy(openFile = file)
+    }
+
+    /**
+     * 先把文件完整拉到本地再预览。记录仪文件的 moov 在末尾，在线播放会发 Range，
+     * 固件返回 416 或一直不响应，看起来就是无法预览。
+     */
+    suspend fun stageForPreview(file: MediaFile, onProgress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
+        val ext = file.name.substringAfterLast('.', "bin").ifBlank { "bin" }
+        val dest = File(app.cacheDir, "preview/${file.url.hashCode()}.$ext")
+        dest.parentFile?.mkdirs()
+        val complete = dest.exists() && file.size > 0 && dest.length() == file.size
+        if (!complete) {
+            DashcamRuntime.withQuietLink {
+                DashcamRuntime.fetchToFile(file, dest) { done, total ->
+                    val progress = if (total > 0) done.toFloat() / total else 0f
+                    viewModelScope.launch(Dispatchers.Main) { onProgress(progress.coerceIn(0f, 1f)) }
+                }
+            }
+        }
+        dest.absolutePath
     }
 
     fun hintForSsid(ssid: String): String = when {

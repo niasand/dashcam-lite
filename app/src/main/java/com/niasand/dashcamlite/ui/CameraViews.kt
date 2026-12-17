@@ -27,6 +27,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -97,13 +98,15 @@ private fun StreamPicture(
         }
         player.addListener(listener)
         val item = MediaItem.fromUri(url)
-        val source = if (url.startsWith("rtsp", true)) {
-            RtspMediaSource.Factory()
+        val local = url.startsWith("file:", true) || url.startsWith("content:", true)
+        val source = when {
+            url.startsWith("rtsp", true) -> RtspMediaSource.Factory()
                 .setForceUseRtpTcp(rtpOverTcp)
                 .setTimeoutMs(6_000)
                 .createMediaSource(item)
-        } else {
-            ProgressiveMediaSource.Factory(BoundDataSource.Factory(DashcamLink.current()))
+            local -> ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+                .createMediaSource(item)
+            else -> ProgressiveMediaSource.Factory(BoundDataSource.Factory(DashcamLink.current()))
                 .createMediaSource(item)
         }
         player.setMediaSource(source)

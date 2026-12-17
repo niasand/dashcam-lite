@@ -258,6 +258,58 @@ class MediaPathTest {
     }
 
     @Test
+    fun timeoutDoesNotWalkEveryDownloadUrl() {
+        val http = object : HttpTransport {
+            val hits = mutableListOf<String>()
+            override fun getText(url: String) = getBytes(url).text()
+            override fun getBytes(url: String, rangeFrom: Long?): HttpBody {
+                hits += url
+                throw java.net.SocketTimeoutException("timeout")
+            }
+        }
+        val dest = java.io.File.createTempFile("download", ".mov")
+        val error = runCatching {
+            FileDownloader(http).downloadFirst(
+                listOf("http://192.168.1.254/a.MOV", "http://192.168.1.254/b.MOV"),
+                dest,
+            )
+        }.exceptionOrNull()
+        assertEquals(1, http.hits.size)
+        assertTrue(isTimeout(error!!))
+        assertFalse(shouldRetryDownload(error))
+        val unbound = explainDownloadFailure("novatek", "192.168.1.254", "a.MOV", error, wifiBound = false)
+        assertTrue(unbound.contains("超时"))
+        assertTrue(unbound.contains("未绑定记录仪 Wi-Fi"))
+        val bound = explainDownloadFailure("novatek", "192.168.1.254", "a.MOV", error, wifiBound = true)
+        assertTrue(bound.contains("已绑定记录仪 Wi-Fi"))
+        assertFalse(bound.contains("未绑定"))
+        dest.delete()
+    }
+
+    @Test
+    fun rejectedStopAndAutoResumeAreExplicit() {
+        val rejected = runCatching {
+            requireCommandOk("<Function><Status>-11</Status></Function>", "停止录像")
+        }.exceptionOrNull()
+        assertTrue(rejected!!.message!!.contains("状态 -11"))
+        requireCommandOk("<Function><Cmd>2001</Cmd></Function>", "停止录像")
+        assertEquals(false, stillRecording("<Function><Value>0</Value></Function>"))
+        assertEquals(true, stillRecording("<Function><Value>1</Value></Function>"))
+        assertFalse(allowAutoResume(userStopped = true))
+        assertTrue(allowAutoResume(userStopped = false))
+        val text = explainOperation(
+            "停止录像",
+            "novatek",
+            "192.168.1.254",
+            java.net.SocketTimeoutException("timeout"),
+            wifiBound = false,
+        )
+        assertTrue(text.contains("超时"))
+        assertTrue(text.contains("未绑定记录仪 Wi-Fi"))
+        assertTrue(text.contains("停止录像"))
+    }
+
+    @Test
     fun failureTextNamesChipAndHost() {
         val text = describeFailure("novatek", "192.168.1.254", "预览", IllegalStateException("HTTP 404 http://192.168.1.254/a.MOV"))
         assertTrue(text.contains("novatek"))
