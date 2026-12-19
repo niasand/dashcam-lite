@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.niasand.dashcamlite.protocol.ChunkCopy
 import com.niasand.dashcamlite.protocol.MediaFile
+import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.MediaKind
 import java.io.File
 
@@ -43,6 +44,8 @@ class GalleryStore(private val context: Context) {
         val uri = try {
             resolver.insert(collection, values)
         } catch (error: Exception) {
+            DashcamLog.e("gallery", "创建相册条目失败 ${file.name}", error)
+            DashcamLog.flush()
             throw IllegalStateException("保存到相册失败：${error.message}", error)
         } ?: error("保存到相册失败：系统没有返回文件地址（$relative）")
         try {
@@ -55,10 +58,13 @@ class GalleryStore(private val context: Context) {
                 if (updated == 0) error("保存到相册失败：文件仍处于未完成状态")
             }
         } catch (error: Exception) {
+            DashcamLog.e("gallery", "写入相册失败 ${file.name}", error)
+            DashcamLog.flush()
             resolver.delete(uri, null, null)
             if (error is IllegalStateException) throw error
             throw IllegalStateException("保存到相册失败：${error.message}", error)
         }
+        DashcamLog.i("gallery", "已写入相册 ${file.name} bytes=${localFile.length()} uri=$uri")
         localFile.delete()
         return uri
     }

@@ -13,12 +13,20 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.niasand.dashcamlite.MainActivity
 import com.niasand.dashcamlite.R
+import com.niasand.dashcamlite.log.AppLogStore
+import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.session.DashcamRuntime
 
 class ConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        DashcamLog.i("service", "ConnectionService onCreate")
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        DashcamLog.i("service", "onStartCommand action=${intent?.action} flags=$flags startId=$startId")
         if (intent?.action == ACTION_STOP) {
             DashcamRuntime.disconnect(sendResume = true)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -26,22 +34,32 @@ class ConnectionService : Service() {
             return START_NOT_STICKY
         }
         val notice = notification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(NOTIFICATION_ID, notice)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, notice)
+            }
+            DashcamLog.i("service", "startForeground 成功")
+        } catch (error: Exception) {
+            DashcamLog.e("service", "startForeground 失败", error)
+            AppLogStore.flush()
         }
         return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        DashcamLog.w("service", "onTaskRemoved，准备恢复录像并停止服务")
         DashcamRuntime.resumeForProcessEnd()
+        AppLogStore.flush()
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        DashcamLog.w("service", "ConnectionService onDestroy")
         DashcamRuntime.resumeForProcessEnd()
+        AppLogStore.flush()
         super.onDestroy()
     }
 

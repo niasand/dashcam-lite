@@ -10,6 +10,13 @@ object DashcamLog {
     @Volatile
     var writer: ((String) -> Unit)? = null
 
+    @Volatile
+    var flusher: (() -> Unit)? = null
+
+    fun flush() {
+        runCatching { flusher?.invoke() }
+    }
+
     fun i(tag: String, message: String, elapsedMs: Long? = null) = write("I", tag, message, elapsedMs)
 
     fun w(tag: String, message: String, elapsedMs: Long? = null) = write("W", tag, message, elapsedMs)

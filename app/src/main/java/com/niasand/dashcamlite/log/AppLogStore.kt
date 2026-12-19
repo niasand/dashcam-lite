@@ -11,7 +11,9 @@ import com.niasand.dashcamlite.BuildConfig
 import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.RotatingLog
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 object AppLogStore {
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -29,8 +31,10 @@ object AppLogStore {
                 runCatching { log.append(line) }
             }
         }
+        DashcamLog.flusher = { flush() }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            flush()
             runCatching {
                 log.append(
                     "${System.currentTimeMillis()} E/crash thread=${thread.name}\n${error.stackTraceToString()}",
@@ -42,6 +46,15 @@ object AppLogStore {
             "app",
             "启动 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}",
         )
+    }
+
+    /** 等到此刻之前排队的日志都写进文件。不要在日志线程自己调用。 */
+    fun flush() {
+        if (!this::log.isInitialized) return
+        if (Thread.currentThread().name == "dashcam-log") return
+        val done = CountDownLatch(1)
+        executor.execute { done.countDown() }
+        runCatching { done.await(2, TimeUnit.SECONDS) }
     }
 
     fun recentText(limit: Int = 12_000): String {
@@ -61,6 +74,7 @@ object AppLogStore {
     }
 
     fun share(context: Context) {
+        flush()
         val file = mergedFile()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -72,6 +86,7 @@ object AppLogStore {
     }
 
     fun saveToDownloads(): String {
+        flush()
         val bytes = mergedFile().readBytes()
         val name = "dashcam-lite-log.txt"
         if (Build.VERSION.SDK_INT >= 29) {

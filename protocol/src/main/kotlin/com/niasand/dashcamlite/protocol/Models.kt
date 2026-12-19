@@ -191,7 +191,7 @@ class OkHttpTransport(
                 onProgress(dest.length(), reported ?: dest.length())
                 DashcamLog.i(
                     "download",
-                    "写入完成 $url http=${response.code} bytes=${dest.length()} expect=${reported ?: -1}",
+                    "写入完成 $url http=${response.code} type=${response.header("Content-Type")} ranges=${response.header("Accept-Ranges")} bytes=${dest.length()} expect=${reported ?: -1}",
                     System.currentTimeMillis() - started,
                 )
             }

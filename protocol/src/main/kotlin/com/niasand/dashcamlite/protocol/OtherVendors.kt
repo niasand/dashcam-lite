@@ -680,7 +680,17 @@ object ProtocolDetector {
             GrainClient(host, http),
             JieliClient(host, http),
         )
-        return candidates.firstOrNull { runCatching { it.probe() }.getOrDefault(false) }
+        DashcamLog.i("detect", "开始探测 $host，候选 ${candidates.joinToString { it.vendor }}")
+        for (client in candidates) {
+            val started = System.currentTimeMillis()
+            val result = runCatching { client.probe() }
+            val ok = result.getOrDefault(false)
+            val reason = result.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: if (ok) "应答符合" else "应答不符合"
+            DashcamLog.i("detect", "$host ${client.vendor} probe=$ok $reason", System.currentTimeMillis() - started)
+            if (ok) return client
+        }
+        DashcamLog.w("detect", "$host 没有芯片探测成功")
+        return null
     }
 }
 

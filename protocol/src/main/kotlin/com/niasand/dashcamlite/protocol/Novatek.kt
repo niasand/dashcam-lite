@@ -255,12 +255,14 @@ class NovatekClient(
         fun parseFileList(xml: String, host: String): List<MediaFile> {
             val files = Regex("<File\\b[^>]*>([\\s\\S]*?)</File>", RegexOption.IGNORE_CASE)
                 .findAll(xml)
-            return files.map { block ->
+            var missingPath = 0
+            val parsed = files.map { block ->
                 val body = block.groupValues[1]
                 val path = XmlSnips.first(body, "FPATH")
                     ?: XmlSnips.first(body, "PATH")
                     ?: XmlSnips.first(body, "FilePath")
                     ?: ""
+                if (path.isBlank()) missingPath++
                 val name = XmlSnips.first(body, "NAME")
                     ?: path.substringAfterLast('\\').substringAfterLast('/').ifBlank { "file" }
                 val attr = XmlSnips.first(body, "ATTR")?.toIntOrNull() ?: 0
@@ -285,6 +287,8 @@ class NovatekClient(
                     camera = cameraFromName(name),
                 )
             }.toList()
+            DashcamLog.i("files", "文件列表 XML ${xml.length} 字符，解析 ${parsed.size} 条，缺少路径 $missingPath 条")
+            return parsed
         }
 
         fun sdLabel(value: Int?): String = when (value) {

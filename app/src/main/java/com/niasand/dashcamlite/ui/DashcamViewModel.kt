@@ -82,6 +82,9 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun onPermissions(result: Map<String, Boolean>) {
+        result.forEach { (name, granted) ->
+            com.niasand.dashcamlite.protocol.DashcamLog.i("perm", "$name ${if (granted) "已授予" else "已拒绝"}")
+        }
         val denied = result.filterValues { !it }.keys
         if (denied.isNotEmpty()) {
             state = state.copy(status = "部分权限未授予，仍可在已连接热点后尝试绑定网络。")
@@ -210,10 +213,23 @@ class DashcamViewModel : ViewModel() {
                                     state = state.copy(downloads = rows.toList())
                                 }
                             }
+                            if (file.size > 0 && partial.length() != file.size) {
+                                com.niasand.dashcamlite.protocol.DashcamLog.w(
+                                    "download",
+                                    "字节数和列表 SIZE 不一致 ${file.name} 实际=${partial.length()} 列表=${file.size}",
+                                )
+                            } else {
+                                com.niasand.dashcamlite.protocol.DashcamLog.i(
+                                    "download",
+                                    "字节数核对 ${file.name} 实际=${partial.length()} 列表=${file.size}",
+                                )
+                            }
                             gallery.publish(file, partial)
                         }
                         Result.success(Unit)
                     } catch (error: Throwable) {
+                        com.niasand.dashcamlite.protocol.DashcamLog.e("download", "下载失败 ${file.name}", error)
+                        com.niasand.dashcamlite.protocol.DashcamLog.flush()
                         Result.failure(error)
                     }
                 }
@@ -276,6 +292,12 @@ class DashcamViewModel : ViewModel() {
             state = if (result.isSuccess) {
                 state.copy(recording = start, status = if (start) "已开始录像" else "已停止录像")
             } else {
+                com.niasand.dashcamlite.protocol.DashcamLog.e(
+                    "record",
+                    if (start) "开始录像失败" else "停止录像失败",
+                    result.exceptionOrNull(),
+                )
+                com.niasand.dashcamlite.protocol.DashcamLog.flush()
                 state.copy(
                     status = explainOperation(
                         if (start) "开始录像" else "停止录像",
@@ -393,8 +415,13 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun previewFailed(message: String) {
+        val current = state.liveAttempts.getOrNull(state.liveIndex)?.url ?: state.liveUrl
         val next = state.liveIndex + 1
         val attempt = state.liveAttempts.getOrNull(next)
+        com.niasand.dashcamlite.protocol.DashcamLog.w(
+            "live",
+            "预览失败 $current 原因=$message 下一路=${attempt?.url ?: "没有更多地址"}",
+        )
         if (attempt != null) {
             state = state.copy(
                 liveIndex = next,
@@ -404,6 +431,7 @@ class DashcamViewModel : ViewModel() {
                 status = "这一路没有画面，改试 ${attempt.url.substringAfter("://").substringBefore('/')}",
             )
         } else {
+            com.niasand.dashcamlite.protocol.DashcamLog.flush()
             state = state.copy(
                 previewError = "实时画面打不开（${state.vendor} @ ${state.host}）：$message",
             )

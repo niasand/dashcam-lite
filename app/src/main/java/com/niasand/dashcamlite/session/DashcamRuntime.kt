@@ -101,14 +101,26 @@ object DashcamRuntime {
             DashcamLog.i("live", "用户已手动停录，预览时不自动开录")
         }
         inPlayback = false
-        val format = runCatching { current.liveFormat() }.getOrNull()
+        val formatResult = runCatching { current.liveFormat() }
+        val format = formatResult.getOrNull()
+        if (formatResult.isFailure) {
+            DashcamLog.w("live", "读取直播格式失败 ${formatResult.exceptionOrNull()?.message}")
+        } else {
+            DashcamLog.i("live", "直播格式 ${format ?: "未知"}")
+        }
         val hostOnly = current.host.substringBefore(':')
         val portOpen = when (format) {
             LiveFormat.RTSP -> true
             LiveFormat.MJPEG -> false
-            null -> rtspReachable(hostOnly)
+            null -> {
+                val probed = rtspReachable(hostOnly)
+                DashcamLog.i("live", "554 探测 $hostOnly 打开=$probed")
+                probed
+            }
         }
-        LiveCatalog.attempts(current.vendor, current.host, portOpen, format)
+        val attempts = LiveCatalog.attempts(current.vendor, current.host, portOpen, format)
+        DashcamLog.i("live", "候选流 " + attempts.joinToString { "${it.url} tcp=${it.rtpOverTcp}" })
+        attempts
     }
 
     /**
@@ -168,13 +180,16 @@ object DashcamRuntime {
         }
     }
 
-    private fun rtspReachable(host: String): Boolean = runCatching {
+    private fun rtspReachable(host: String): Boolean = try {
         Socket().use { socket ->
             DashcamLink.current()?.bindSocket(socket)
             socket.connect(InetSocketAddress(host, 554), 700)
         }
         true
-    }.getOrDefault(false)
+    } catch (error: Exception) {
+        DashcamLog.w("live", "554 探测失败 $host ${error.javaClass.simpleName}: ${error.message}")
+        false
+    }
 
     fun enterFiles() {
         withCamera { enterPlaybackHolding() }
@@ -277,7 +292,11 @@ object DashcamRuntime {
             while (heartbeat.get()) {
                 if (!pauseHeartbeat.get() && link.tryLock()) {
                     try {
-                        if (!pauseHeartbeat.get()) runCatching { client?.heartbeat() }
+                        if (!pauseHeartbeat.get()) {
+                            runCatching { client?.heartbeat() }.onFailure {
+                                DashcamLog.w("heartbeat", "心跳失败，固件会话可能断开：${it.javaClass.simpleName} ${it.message}")
+                            }
+                        }
                     } finally {
                         link.unlock()
                     }
@@ -307,11 +326,26 @@ object DashcamRuntime {
                     socket.connect(InetSocketAddress(host, NovatekClient.NOTIFY_PORT), 5000)
                     notifySocket = socket
                     socket.soTimeout = 0
+                    DashcamLog.i("notify", "3333 已连接 $host bound=${DashcamLink.current()}")
                     val reader = socket.getInputStream().bufferedReader()
+                    var pendingStatus = false
+                    var lines = 0
                     while (heartbeat.get()) {
-                        if (reader.readLine() == null) break
+                        val line = reader.readLine() ?: break
+                        lines++
+                        if (pendingStatus) {
+                            DashcamLog.i("notify", "3020 状态 ${DashcamLog.snippet(line, 80)}")
+                            pendingStatus = false
+                        } else if (line.contains("3020")) {
+                            DashcamLog.i("notify", "收到 ${DashcamLog.snippet(line, 120)}")
+                            pendingStatus = true
+                        } else if (lines % 30 == 1) {
+                            DashcamLog.i("notify", "通知摘要 ${DashcamLog.snippet(line, 120)} 已读 $lines 行")
+                        }
                     }
-                } catch (_: Exception) {
+                    DashcamLog.w("notify", "3333 对端关闭，准备重连")
+                } catch (error: Exception) {
+                    DashcamLog.w("notify", "3333 断开 ${error.javaClass.simpleName}: ${error.message}，2 秒后重连")
                     Thread.sleep(2000)
                 }
             }

@@ -106,7 +106,48 @@ private fun StreamPicture(
                 }
                 reported.set(true)
             }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val name = when (playbackState) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> playbackState.toString()
+                }
+                DashcamLog.i("live", "播放状态 $name $url")
+            }
+
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                DashcamLog.i("live", "画面尺寸 ${videoSize.width}x${videoSize.height} $url")
+            }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                val summary = tracks.groups.joinToString { group ->
+                    val type = group.type
+                    val format = if (group.length > 0) group.getTrackFormat(0).sampleMimeType else "?"
+                    "type=$type mime=$format selected=${group.isSelected}"
+                }
+                DashcamLog.i("live", "轨道 $summary $url")
+            }
         }
+        player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                DashcamLog.i("live", "视频解码器 $decoderName 初始化 ${initializationDurationMs}ms $url")
+            }
+
+            override fun onVideoCodecError(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                videoCodecError: Exception,
+            ) {
+                DashcamLog.e("live", "视频解码错误 $url", videoCodecError)
+            }
+        })
         player.addListener(listener)
         DashcamRuntime.beforeLink()
         DashcamLog.i("live", "起播 $url tcp=$rtpOverTcp bound=${DashcamLink.current()}")
@@ -163,27 +204,56 @@ private fun StreamPicture(
 private fun MjpegPicture(url: String, onError: (String) -> Unit, modifier: Modifier, generation: Int) {
     var frame by remember(url, generation) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(url, generation) {
+        val startedAt = System.currentTimeMillis()
+        DashcamLog.i("mjpeg", "起播 $url bound=${DashcamLink.current()}")
+        var frames = 0
+        var decodeFail = 0
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 var shown = false
+                var windowAt = System.currentTimeMillis()
+                var windowFrames = 0
                 val call = DashcamLink.client().newCall(
                     okhttp3.Request.Builder().url(url).header("Connection", "close").build(),
                 )
+                DashcamLink.track(call)
                 call.execute().use { response ->
+                    DashcamLog.i("mjpeg", "HTTP ${response.code} type=${response.header("Content-Type")} $url")
                     if (response.code !in 200..299) error("HTTP ${response.code} $url")
                     val input = response.body?.byteStream() ?: error("没有画面数据 $url")
                     while (isActive) {
                         val jpeg = JpegFrames.next(input) ?: break
-                        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: continue
+                        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                        if (bitmap == null) {
+                            decodeFail++
+                            if (decodeFail <= 3) DashcamLog.w("mjpeg", "JPEG 解码失败 bytes=${jpeg.size} $url")
+                            continue
+                        }
                         val image = bitmap.asImageBitmap()
                         withContext(Dispatchers.Main) { frame = image }
+                        if (!shown) {
+                            DashcamLog.i("mjpeg", "首帧 $url", System.currentTimeMillis() - startedAt)
+                        }
                         shown = true
+                        frames++
+                        windowFrames++
+                        val now = System.currentTimeMillis()
+                        if (now - windowAt >= 5000) {
+                            val fps = windowFrames * 1000f / (now - windowAt)
+                            DashcamLog.i("mjpeg", "帧摘要 $url 累计=$frames 近5秒=${"%.1f".format(fps)}fps 解码失败=$decodeFail")
+                            windowAt = now
+                            windowFrames = 0
+                        }
                     }
                 }
                 if (!shown) error("没有 JPEG 画面 $url")
             }
         }
-        if (result.isFailure && isActive) onError(result.exceptionOrNull()?.message ?: "MJPEG 中断 $url")
+        DashcamLog.i("mjpeg", "释放 $url 帧数=$frames 解码失败=$decodeFail")
+        if (result.isFailure && isActive) {
+            DashcamLog.e("mjpeg", "流中断 $url", result.exceptionOrNull())
+            onError(result.exceptionOrNull()?.message ?: "MJPEG 中断 $url")
+        }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         val shown = frame

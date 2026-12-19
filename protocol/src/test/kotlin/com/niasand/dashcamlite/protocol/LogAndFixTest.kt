@@ -52,6 +52,25 @@ class LogAndFixTest {
     }
 
     @Test
+    fun fileListLogCountsMissingPaths() {
+        val lines = mutableListOf<String>()
+        DashcamLog.writer = { lines += it }
+        try {
+            val xml = """
+                <LIST>
+                  <File><NAME>a.MOV</NAME><FPATH>A:\DCIM\a.MOV</FPATH><SIZE>1</SIZE></File>
+                  <File><NAME>b.MOV</NAME><SIZE>1</SIZE></File>
+                </LIST>
+            """.trimIndent()
+            val files = NovatekClient.parseFileList(xml, "192.168.1.254")
+            assertEquals(2, files.size)
+            assertTrue(lines.any { it.contains("解析 2 条") && it.contains("缺少路径 1 条") })
+        } finally {
+            DashcamLog.writer = null
+        }
+    }
+
+    @Test
     fun jieliFileUrlUsesPort8080() {
         val files = JieliClient.parseFileJson("""{"name":"a.MOV","path":"mnt/a.MOV"}""", "192.168.1.1")
         assertEquals("http://192.168.1.1:8080/mnt/a.MOV", files.single().url)

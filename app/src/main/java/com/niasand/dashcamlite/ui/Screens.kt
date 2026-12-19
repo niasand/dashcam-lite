@@ -402,8 +402,20 @@ private fun LocalPhoto(path: String) {
     var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var error by remember(path) { mutableStateOf<String?>(null) }
     LaunchedEffect(path) {
-        val decoded = withContext(Dispatchers.IO) { ThumbLoader.decodeFile(java.io.File(path)) }
-        if (decoded != null) bitmap = decoded.asImageBitmap() else error = "照片无法解码"
+        val file = java.io.File(path)
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching { ThumbLoader.decodeFile(file) }
+                .onFailure {
+                    com.niasand.dashcamlite.protocol.DashcamLog.e("preview", "本地照片解码失败 $path bytes=${file.length()}", it)
+                }
+                .getOrNull()
+        }
+        if (decoded != null) {
+            bitmap = decoded.asImageBitmap()
+        } else {
+            com.niasand.dashcamlite.protocol.DashcamLog.w("preview", "本地照片无法解码 $path bytes=${file.length()}")
+            error = "照片无法解码"
+        }
     }
     Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
         when {
