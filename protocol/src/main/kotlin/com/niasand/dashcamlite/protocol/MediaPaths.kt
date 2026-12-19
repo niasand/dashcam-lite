@@ -19,7 +19,7 @@ fun httpFileUrl(host: String, remotePath: String): String {
         slash >= 0 && !normalized.contains(':') -> "/$normalized"
         else -> "/${normalized.substringAfter(':')}"
     }
-    return "http://$host$path"
+    return "http://$host${encodeUrlPath(path)}"
 }
 
 /** 同一条文件在各芯片上可能出现的下载地址，按原版路径优先。 */
@@ -229,12 +229,15 @@ fun isTimeout(error: Throwable): Boolean {
  * 这时再换一串地址只会把同一次超时乘上去，所以停下来把原因显示出来。
  */
 fun shouldRetryDownload(error: Throwable): Boolean {
-    if (isTimeout(error)) return false
     val text = generateSequence(error) { it.cause }.mapNotNull { it.message }.joinToString(" ")
     if (text.contains("未绑定")) return false
+    if (text.contains("已取消") || text.contains("Canceled", true) || text.contains("cancelled", true)) return false
     if (text.contains("内存不足") || text.contains("存储空间不足")) return false
     return true
 }
+
+/** 失败的候选地址共用这段预算。已经开始稳定收流的那一次不受它限制。 */
+const val DOWNLOAD_FALLBACK_BUDGET_MS = 60_000L
 
 fun wifiBindPhrase(wifiBound: Boolean): String =
     if (wifiBound) "已绑定记录仪 Wi-Fi" else "未绑定记录仪 Wi-Fi，流量可能走了蜂窝网络"

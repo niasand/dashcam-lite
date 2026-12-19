@@ -45,7 +45,7 @@ class NovatekParseTest {
         assertEquals("http://192.168.1.254/?custom=1&cmd=3015", client.url(3015))
         assertEquals("http://192.168.1.254/?custom=1&cmd=3001&par=1", client.url(3001, par = "1"))
         assertEquals(
-            "http://192.168.1.254/?custom=1&cmd=4003&str=A:\\CARDV\\MOVIE\\a.MOV",
+            "http://192.168.1.254/?custom=1&cmd=4003&str=A%3A%5CCARDV%5CMOVIE%5Ca.MOV",
             client.url(4003, str = "A:\\CARDV\\MOVIE\\a.MOV"),
         )
         assertEquals("http://192.168.1.254/?custom=1&cmd=3005&str=2024-01-01", client.url(3005, str = "2024-01-01"))
@@ -148,7 +148,20 @@ class NovatekParseTest {
         }
         val error = runCatching { NovatekClient("192.168.1.254", http).stopRecord() }.exceptionOrNull()
         assertTrue(error!!.message!!.contains("状态 -7"))
-        assertTrue(http.urls.none { it.contains("cmd=2016") })
+        assertTrue(http.urls.any { it.contains("cmd=2016") })
+    }
+
+    @Test
+    fun nonzeroStopStatusIsAcceptedWhenRecordAlreadyOff() {
+        val http = RecordingTransport { url ->
+            when {
+                url.contains("cmd=2001") -> "<Function><Cmd>2001</Cmd><Status>-7</Status></Function>"
+                url.contains("cmd=2016") -> "<Function><Cmd>2016</Cmd><Status>0</Status><Value>0</Value></Function>"
+                else -> RecordingTransport.defaultOk(url)
+            }
+        }
+        NovatekClient("192.168.1.254", http).stopRecord()
+        assertTrue(http.urls.any { it.contains("cmd=2001") && it.contains("par=0") })
     }
 
     @Test

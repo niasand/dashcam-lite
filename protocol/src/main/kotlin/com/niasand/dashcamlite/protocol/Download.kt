@@ -65,19 +65,28 @@ class FileDownloader(private val http: HttpTransport) {
     fun downloadFirst(urls: List<String>, dest: File, onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
         val targets = urls.distinct()
         var last: Throwable? = null
+        val started = System.currentTimeMillis()
         for (url in targets) {
+            val attemptAt = System.currentTimeMillis()
             try {
                 if (dest.exists()) dest.delete()
                 http.writeFresh(url, dest, onProgress)
                 val head = dest.inputStream().use { it.readNBytes(200) }
                 if (looksLikeCameraErrorBody(head, dest.length())) {
                     last = IllegalStateException("HTTP 200 但不是视频或照片 $url")
+                    DashcamLog.w("download", "候选不是媒体 $url bytes=${dest.length()}", System.currentTimeMillis() - attemptAt)
                     continue
                 }
+                DashcamLog.i("download", "候选成功 $url bytes=${dest.length()}", System.currentTimeMillis() - attemptAt)
                 return url
             } catch (error: Throwable) {
                 last = error
+                DashcamLog.e("download", "候选失败 $url", error, System.currentTimeMillis() - attemptAt)
                 if (!shouldRetryDownload(error)) break
+                if (System.currentTimeMillis() - started > DOWNLOAD_FALLBACK_BUDGET_MS) {
+                    DashcamLog.w("download", "备用地址预算用完，停止继续尝试")
+                    break
+                }
             }
         }
         val tried = targets.joinToString(" | ") { it.substringBefore('?') }

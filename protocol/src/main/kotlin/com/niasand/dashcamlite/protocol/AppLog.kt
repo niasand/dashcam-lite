@@ -1,0 +1,114 @@
+package com.niasand.dashcamlite.protocol
+
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** 进程内日志出口。协议层只负责格式化和脱敏，真正落盘由应用安装。 */
+object DashcamLog {
+    @Volatile
+    var writer: ((String) -> Unit)? = null
+
+    fun i(tag: String, message: String, elapsedMs: Long? = null) = write("I", tag, message, elapsedMs)
+
+    fun w(tag: String, message: String, elapsedMs: Long? = null) = write("W", tag, message, elapsedMs)
+
+    fun e(tag: String, message: String, error: Throwable? = null, elapsedMs: Long? = null) {
+        val detail = if (error == null) message else message + " | " + error.javaClass.simpleName + ": " + (error.message ?: "") + "\n" + error.stackTraceToString()
+        write("E", tag, detail, elapsedMs)
+    }
+
+    fun snippet(text: String, limit: Int = 500): String {
+        val flat = text.replace("\r", " ").replace("\n", " ")
+        return if (flat.length <= limit) flat else flat.take(limit) + "…"
+    }
+
+    private fun write(level: String, tag: String, message: String, elapsedMs: Long?) {
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        val cost = if (elapsedMs == null) "" else " ${elapsedMs}ms"
+        val line = redactSecrets("$stamp $level/$tag$cost ${message}")
+        writer?.invoke(line)
+    }
+}
+
+fun redactSecrets(text: String): String {
+    var out = text
+    val keys = listOf("PASSPHRASE", "password", "passwd", "pwd", "passphrase")
+    for (key in keys) {
+        out = out.replace(Regex("(?i)($key\\s*[=:]\\s*)([^&\\s\"<]+)"), "$1***")
+        out = out.replace(Regex("(?i)(<$key>)([^<]*)(</$key>)"), "$1***$3")
+    }
+    return out
+}
+
+/** 单文件写满后轮转。dashcam.log 是当前文件，dashcam.1.log 是上一份。 */
+class RotatingLog(
+    private val dir: File,
+    private val maxBytes: Long = 4_500_000L,
+    private val keep: Int = 4,
+) {
+    private val current: File get() = File(dir, "dashcam.log")
+
+    @Synchronized
+    fun append(line: String) {
+        dir.mkdirs()
+        if (current.exists() && current.length() >= maxBytes) rotate()
+        current.appendText(redactSecrets(line) + "\n")
+    }
+
+    @Synchronized
+    fun rotate() {
+        if (!current.exists()) return
+        File(dir, "dashcam.${keep - 1}.log").delete()
+        for (index in keep - 2 downTo 1) {
+            val from = File(dir, "dashcam.$index.log")
+            if (from.exists()) from.renameTo(File(dir, "dashcam.${index + 1}.log"))
+        }
+        current.renameTo(File(dir, "dashcam.1.log"))
+    }
+
+    @Synchronized
+    fun files(): List<File> {
+        val found = mutableListOf<File>()
+        for (index in keep - 1 downTo 1) {
+            val file = File(dir, "dashcam.$index.log")
+            if (file.exists()) found += file
+        }
+        if (current.exists()) found += current
+        return found
+    }
+
+    @Synchronized
+    fun mergedText(): String = files().joinToString("\n") { it.readText() }
+
+    @Synchronized
+    fun clear() {
+        files().forEach { it.delete() }
+        current.delete()
+    }
+}
+
+object PreviewCache {
+    const val MAX_BYTES: Long = 400L * 1024 * 1024
+
+    /** 按最后修改时间删掉最旧的预览，直到总大小不超过上限。 */
+    fun trim(dir: File, maxBytes: Long = MAX_BYTES) {
+        if (!dir.isDirectory) return
+        val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() }.orEmpty()
+        var total = files.sumOf { it.length() }
+        for (file in files) {
+            if (total <= maxBytes) break
+            total -= file.length()
+            file.delete()
+        }
+    }
+}
+
+fun encodeQueryValue(value: String): String =
+    java.net.URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
+fun encodeUrlPath(path: String): String =
+    path.split('/').joinToString("/") { segment ->
+        if (segment.isEmpty()) "" else encodeQueryValue(segment)
+    }

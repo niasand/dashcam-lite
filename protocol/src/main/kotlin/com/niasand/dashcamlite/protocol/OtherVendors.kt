@@ -58,8 +58,17 @@ class MstarClient(override val host: String, private val http: HttpTransport) : 
         }
         val format = if (kind == MediaKind.PHOTO) "jpeg" else "all"
         val action = if (rear) "reardir" else "dir"
-        val url = "http://$host/cgi-bin/Config.cgi?&action=$action&property=$property&format=$format&count=20&from=0&backward="
-        return parseFiles(get(url), host, kind)
+        val all = mutableListOf<MediaFile>()
+        var from = 0
+        val page = 20
+        while (from <= 2000) {
+            val url = "http://$host/cgi-bin/Config.cgi?&action=$action&property=$property&format=$format&count=$page&from=$from&backward="
+            val batch = parseFiles(get(url), host, kind)
+            all += batch
+            if (batch.size < page) break
+            from += page
+        }
+        return all
     }
 
     override fun delete(file: MediaFile) {
@@ -134,6 +143,7 @@ class HisiliconClient(override val host: String, private val http: HttpTransport
     override val vendor = "hisilicon"
     override val commands = mutableListOf<CommandTrace>()
     private var rear = false
+    var localIp: String = "0.0.0.0"
 
     private fun get(path: String): String {
         val url = "http://$host/cgi-bin/hisnet/$path"
@@ -151,7 +161,7 @@ class HisiliconClient(override val host: String, private val http: HttpTransport
         val fw = XmlSnips.first(attr, "softversion")
             ?: XmlSnips.first(attr, "firmware")
             ?: "HiSilicon"
-        val phone = "0.0.0.0"
+        val phone = localIp.ifBlank { "0.0.0.0" }
         get("client.cgi?&-operation=register&-ip=$phone")
         val sd = runCatching { get("getsdstatus.cgi") }.getOrNull().orEmpty()
         val work = runCatching { get("getworkstate.cgi") }.getOrNull().orEmpty()
@@ -159,7 +169,7 @@ class HisiliconClient(override val host: String, private val http: HttpTransport
     }
 
     override fun heartbeat() {
-        get("checkconnect.cgi?&-ip=0.0.0.0")
+        get("checkconnect.cgi?&-ip=${localIp.ifBlank { "0.0.0.0" }}")
     }
 
     override fun listFiles(kind: MediaKind): List<MediaFile> {
@@ -218,7 +228,7 @@ class HisiliconClient(override val host: String, private val http: HttpTransport
     }
 
     override fun close() {
-        runCatching { get("client.cgi?&-operation=unregister&-ip=0.0.0.0") }
+        runCatching { get("client.cgi?&-operation=unregister&-ip=${localIp.ifBlank { "0.0.0.0" }}") }
     }
 
     companion object {
@@ -402,11 +412,12 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
     override val vendor = "jieli"
     override val commands = mutableListOf<CommandTrace>()
     private var socket: Socket? = null
+    var socketBinder: ((Socket) -> Unit)? = null
 
     override fun probe(): Boolean = runCatching {
         connect()
         val reply = request("APP_ACCESS", "PUT", mapOf("type" to "0", "ver" to "1.0"))
-        reply.contains("errorno") || reply.isNotBlank() || true
+        reply.isNotBlank()
     }.getOrDefault(false)
 
     override fun handshake(): DeviceInfo {
@@ -429,7 +440,7 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
             commands += CommandTrace("GET", url)
             http.getText(url)
         } else reply
-        return parseFileJson(json).filter {
+        return parseFileJson(json, host).filter {
             when (kind) {
                 MediaKind.NORMAL -> it.kind == MediaKind.NORMAL
                 MediaKind.EVENT -> it.kind == MediaKind.EVENT
@@ -453,7 +464,7 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
     }
     override fun resumeRecording() = startRecord()
     override fun syncTime(now: Date) {
-        val stamp = SimpleDateFormat("yyyyMMddhhmmss", Locale.US).format(now)
+        val stamp = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).format(now)
         request("DATE_TIME", "PUT", mapOf("date" to stamp))
     }
     override fun formatSd() {
@@ -470,6 +481,7 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
     fun connect() {
         if (socket?.isConnected == true && socket?.isClosed == false) return
         val opened = Socket()
+        socketBinder?.invoke(opened)
         opened.connect(InetSocketAddress(host.substringBefore(':'), 3333), 3000)
         opened.soTimeout = 4000
         socket = opened
@@ -549,7 +561,7 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
                 ((b[3].toInt() and 0xFF) shl 24)
         }
 
-        fun parseFileJson(json: String): List<MediaFile> {
+        fun parseFileJson(json: String, host: String = "192.168.1.1"): List<MediaFile> {
             val objects = Regex("\\{[^{}]*\\}").findAll(json)
             return objects.mapNotNull { obj ->
                 val text = obj.value
@@ -564,7 +576,8 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
                     event -> MediaKind.EVENT
                     else -> MediaKind.NORMAL
                 }
-                MediaFile(name.substringAfterLast('/'), path, path, null, 0, "", kind, cameraFromName(name))
+                val url = if (path.startsWith("http")) path else "http://$host:8080/${path.trimStart('/')}"
+                MediaFile(name.substringAfterLast('/'), path, url, null, 0, "", kind, cameraFromName(name))
             }.toList()
         }
     }
@@ -665,6 +678,7 @@ object ProtocolDetector {
             HisiliconClient(host, http),
             GokeClient(host, http),
             GrainClient(host, http),
+            JieliClient(host, http),
         )
         return candidates.firstOrNull { runCatching { it.probe() }.getOrDefault(false) }
     }

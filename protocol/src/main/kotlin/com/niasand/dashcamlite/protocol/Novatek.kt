@@ -21,7 +21,7 @@ class NovatekClient(
     fun url(cmd: Int, par: String? = null, str: String? = null): String {
         val sb = StringBuilder("http://$host/?custom=1&cmd=$cmd")
         if (par != null) sb.append("&par=").append(par)
-        if (str != null) sb.append("&str=").append(str)
+        if (str != null) sb.append("&str=").append(encodeQueryValue(str))
         return sb.toString()
     }
 
@@ -92,19 +92,19 @@ class NovatekClient(
     override fun enterPlayback() {
         // 直播推流占着编码器时，回放和下载都会一直等到超时。
         runCatching { get(CMD_LIVEVIEW, par = "0") }
-        getOk(CMD_MODE, MODE_PLAYBACK, "进入回放")
+        getOk(CMD_MODE, MODE_PLAYBACK, "进入回放") { stillRecording(get(CMD_RECORD_STATUS)) == false }
     }
 
     override fun startRecord() {
-        getOk(CMD_MODE, MODE_MOVIE, "切换录像模式")
-        getOk(CMD_RECORD, "1", "开始录像")
+        getOk(CMD_MODE, MODE_MOVIE, "切换录像模式") { true }
+        getOk(CMD_RECORD, "1", "开始录像") { stillRecording(get(CMD_RECORD_STATUS)) == true }
     }
 
     override fun stopRecord() {
         // 先关直播，再回到录像模式，最后 par=0。只发 2001 时，直播中的固件会忽略停止。
         runCatching { get(CMD_LIVEVIEW, par = "0") }
-        getOk(CMD_MODE, MODE_MOVIE, "切换录像模式")
-        getOk(CMD_RECORD, "0", "停止录像")
+        getOk(CMD_MODE, MODE_MOVIE, "切换录像模式") { true }
+        getOk(CMD_RECORD, "0", "停止录像") { stillRecording(get(CMD_RECORD_STATUS)) == false }
         val status = get(CMD_RECORD_STATUS)
         if (stillRecording(status) == true) {
             val value = XmlSnips.first(status, "Value") ?: "?"
@@ -112,10 +112,23 @@ class NovatekClient(
         }
     }
 
-    private fun getOk(cmd: Int, par: String, action: String): String {
+    override fun recordingState(): Boolean? = stillRecording(get(CMD_RECORD_STATUS))
+
+    override fun closeLiveView() {
+        runCatching { get(CMD_LIVEVIEW, par = "0") }
+    }
+
+    private fun getOk(cmd: Int, par: String, action: String, settled: () -> Boolean): String {
         val xml = get(cmd, par = par)
-        requireCommandOk(xml, action)
-        return xml
+        val status = commandStatus(xml)
+        if (status == null || status == 0) return xml
+        DashcamLog.w("novatek", "${action}返回状态 $status，正文 ${DashcamLog.snippet(xml)}")
+        val already = runCatching { settled() }.getOrDefault(false)
+        if (already) {
+            DashcamLog.i("novatek", "${action}状态 $status，但设备已处于目标状态，继续")
+            return xml
+        }
+        error("${action}被拒绝（状态 $status）${DashcamLog.snippet(xml, 180)}")
     }
 
     override fun resumeRecording() {

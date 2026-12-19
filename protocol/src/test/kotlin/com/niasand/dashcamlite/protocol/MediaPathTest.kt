@@ -199,6 +199,8 @@ class MediaPathTest {
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
         val ftyp = byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70)
         assertEquals(ThumbPlan.INLINE, thumbPlan(80_000, jpeg))
+        assertEquals(ThumbPlan.PHOTO_FILE, thumbPlan(null, jpeg))
+        assertEquals(ThumbPlan.PHOTO_FILE, thumbPlan(12L * 1024 * 1024, jpeg))
         assertEquals(ThumbPlan.PHOTO_FILE, thumbPlan(3L * 1024 * 1024, jpeg))
         assertEquals(ThumbPlan.INLINE, thumbPlan(50_000_000, jpeg))
         assertEquals(ThumbPlan.EMBEDDED, thumbPlan(50_000_000, ftyp))
@@ -228,7 +230,7 @@ class MediaPathTest {
         )
         val urls = thumbCandidates("novatek", "192.168.1.254", file)
         assertEquals(file.thumbUrl, urls[0])
-        assertTrue(urls[1].contains("cmd=4001&str=A:\\CARDV\\MOVIE\\a.MOV"))
+        assertTrue(urls[1].contains("cmd=4001&str=A%3A%5CCARDV%5CMOVIE%5Ca.MOV"))
         assertEquals(file.url, urls.last())
     }
 
@@ -274,9 +276,9 @@ class MediaPathTest {
                 dest,
             )
         }.exceptionOrNull()
-        assertEquals(1, http.hits.size)
+        assertEquals(2, http.hits.size)
         assertTrue(isTimeout(error!!))
-        assertFalse(shouldRetryDownload(error))
+        assertTrue(shouldRetryDownload(error))
         val unbound = explainDownloadFailure("novatek", "192.168.1.254", "a.MOV", error, wifiBound = false)
         assertTrue(unbound.contains("超时"))
         assertTrue(unbound.contains("未绑定记录仪 Wi-Fi"))

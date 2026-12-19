@@ -35,8 +35,10 @@ import androidx.media3.ui.PlayerView
 import androidx.compose.material3.Text
 import com.niasand.dashcamlite.R
 import com.niasand.dashcamlite.net.DashcamLink
+import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.JpegFrames
 import com.niasand.dashcamlite.protocol.LiveCatalog
+import com.niasand.dashcamlite.session.DashcamRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -78,25 +80,36 @@ private fun StreamPicture(
     DisposableEffect(player) {
         onDispose {
             alive.set(false)
+            DashcamLog.i("live", "释放播放器 $url")
             player.release()
         }
     }
     LaunchedEffect(player) {
+        val startedAt = System.currentTimeMillis()
         val reported = AtomicBoolean(false)
+        val sawFrame = AtomicBoolean(false)
         fun report(message: String) {
             if (!alive.get() || !isActive) return
             if (reported.compareAndSet(false, true)) onError(message)
         }
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                report(error.errorCodeName + " " + (error.message ?: "播放器错误") + " " + url)
+                DashcamLog.e("live", "播放错误 ${error.errorCodeName} $url 已出首帧=${sawFrame.get()}", error)
+                if (!alive.get() || !isActive) return
+                reported.set(true)
+                onError(error.errorCodeName + " " + (error.message ?: "播放器错误") + " " + url)
             }
 
             override fun onRenderedFirstFrame() {
+                if (sawFrame.compareAndSet(false, true)) {
+                    DashcamLog.i("live", "首帧 $url tcp=$rtpOverTcp", System.currentTimeMillis() - startedAt)
+                }
                 reported.set(true)
             }
         }
         player.addListener(listener)
+        DashcamRuntime.beforeLink()
+        DashcamLog.i("live", "起播 $url tcp=$rtpOverTcp bound=${DashcamLink.current()}")
         val item = MediaItem.fromUri(url)
         val local = url.startsWith("file:", true) || url.startsWith("content:", true)
         val source = when {
@@ -127,7 +140,8 @@ private fun StreamPicture(
                 }
             }
         } finally {
-            runCatching { player.removeListener(listener) }
+            // 首帧之后仍保留监听，中途断流才能记下来并回退。
+            if (!alive.get()) runCatching { player.removeListener(listener) }
         }
     }
     AndroidView(

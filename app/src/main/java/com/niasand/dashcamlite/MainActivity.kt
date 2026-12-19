@@ -34,6 +34,9 @@ class MainActivity : ComponentActivity() {
         } else {
             list += Manifest.permission.ACCESS_FINE_LOCATION
         }
+        if (Build.VERSION.SDK_INT <= 28) {
+            list += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }
         return list.toTypedArray()
     }
 }

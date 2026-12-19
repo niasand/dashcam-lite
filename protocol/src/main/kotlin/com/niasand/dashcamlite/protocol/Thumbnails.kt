@@ -14,7 +14,7 @@ enum class ThumbPlan {
 }
 
 const val THUMB_INLINE_BYTES = 512 * 1024
-const val THUMB_PHOTO_BYTES = 8L * 1024 * 1024
+const val THUMB_PHOTO_BYTES = 32L * 1024 * 1024
 
 fun isJpegMagic(magic: ByteArray): Boolean =
     magic.size >= 3 &&
@@ -37,7 +37,8 @@ fun isPngMagic(magic: ByteArray): Boolean =
 fun thumbPlan(contentLength: Long?, magic: ByteArray): ThumbPlan {
     if (isJpegMagic(magic) || isPngMagic(magic)) {
         return when {
-            contentLength == null || contentLength <= THUMB_INLINE_BYTES -> ThumbPlan.INLINE
+            contentLength == null -> ThumbPlan.PHOTO_FILE
+            contentLength <= THUMB_INLINE_BYTES -> ThumbPlan.INLINE
             contentLength <= THUMB_PHOTO_BYTES -> ThumbPlan.PHOTO_FILE
             else -> ThumbPlan.INLINE
         }
@@ -120,7 +121,7 @@ fun thumbCandidates(vendor: String, host: String, file: MediaFile): List<String>
     val dedicated = when (vendor) {
         "novatek", "ark" -> listOfNotNull(
             file.thumbUrl?.takeIf { it.isNotBlank() },
-            file.remotePath.takeIf { it.isNotBlank() }?.let { "http://$host/?custom=1&cmd=4001&str=$it" },
+            file.remotePath.takeIf { it.isNotBlank() }?.let { "http://$host/?custom=1&cmd=4001&str=${encodeQueryValue(it)}" },
         )
         else -> listOfNotNull(file.thumbUrl?.takeIf { it.isNotBlank() })
     }

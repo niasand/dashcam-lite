@@ -42,6 +42,7 @@ data class CommandTrace(val method: String, val urlOrFrame: String)
 interface HttpTransport {
     fun getText(url: String): String
     fun getBytes(url: String, rangeFrom: Long? = null): HttpBody
+    fun cancelActive() {}
 
     fun writeToFile(url: String, dest: java.io.File, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
         dest.parentFile?.mkdirs()
@@ -78,8 +79,17 @@ data class HttpBody(
 }
 
 class OkHttpTransport(
-    private val client: okhttp3.OkHttpClient = defaultClient(),
+    private val clients: () -> okhttp3.OkHttpClient,
 ) : HttpTransport {
+    constructor(client: okhttp3.OkHttpClient = defaultClient()) : this({ client })
+
+    private val active = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+    private var heartbeatOk = 0
+
+    override fun cancelActive() {
+        active.getAndSet(null)?.cancel()
+    }
+
     override fun getText(url: String): String = getBytes(url).let { body ->
         if (body.code !in 200..299) error("HTTP ${body.code} $url")
         body.text()
@@ -90,11 +100,38 @@ class OkHttpTransport(
         if (rangeFrom != null && rangeFrom > 0) {
             builder.header("Range", "bytes=$rangeFrom-")
         }
-        client.newCall(builder.build()).execute().use { response ->
-            val bytes = response.body?.bytes() ?: ByteArray(0)
-            val len = response.header("Content-Length")?.toLongOrNull()
-            return HttpBody(response.code, bytes, len)
+        val started = System.currentTimeMillis()
+        val call = clients().newCall(builder.build())
+        active.set(call)
+        try {
+            call.execute().use { response ->
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                val len = response.header("Content-Length")?.toLongOrNull()
+                logHttp(url, response.code, bytes, System.currentTimeMillis() - started)
+                return HttpBody(response.code, bytes, len)
+            }
+        } catch (error: Throwable) {
+            DashcamLog.e("http", "请求失败 $url", error, System.currentTimeMillis() - started)
+            throw error
+        } finally {
+            active.compareAndSet(call, null)
         }
+    }
+
+    private fun logHttp(url: String, code: Int, bytes: ByteArray, elapsed: Long) {
+        val heartbeat = url.contains("cmd=3016") || url.contains("type=hbt") || url.contains("checkconnect")
+        if (heartbeat && code in 200..299) {
+            heartbeatOk++
+            if (heartbeatOk % 12 != 1) return
+        }
+        val text = bytes.toString(Charsets.UTF_8)
+        val summary = if (bytes.size <= 2048 || text.startsWith("<") || text.startsWith("{")) {
+            DashcamLog.snippet(text)
+        } else {
+            "binary ${bytes.size} bytes"
+        }
+        val status = commandStatus(text)
+        DashcamLog.i("http", "HTTP $code $url status=$status body=$summary", elapsed)
     }
 
     override fun writeToFile(url: String, dest: java.io.File, onProgress: (Long, Long) -> Unit) {
@@ -102,7 +139,10 @@ class OkHttpTransport(
         val existing = if (dest.exists()) dest.length() else 0L
         val builder = okhttp3.Request.Builder().url(url).header("Connection", "close")
         if (existing > 0) builder.header("Range", "bytes=$existing-")
-        client.newCall(builder.build()).execute().use { response ->
+        val call = clients().newCall(builder.build())
+        active.set(call)
+        try {
+        call.execute().use { response ->
             val body = response.body ?: error("HTTP ${response.code} $url 没有响应体")
             val code = response.code
             when {
@@ -126,22 +166,40 @@ class OkHttpTransport(
             }
             onProgress(dest.length(), total)
         }
+        } finally {
+            active.compareAndSet(call, null)
+        }
     }
 
     override fun writeFresh(url: String, dest: java.io.File, onProgress: (Long, Long) -> Unit) {
         if (dest.exists()) dest.delete()
         dest.parentFile?.mkdirs()
         val request = okhttp3.Request.Builder().url(url).header("Connection", "close").build()
-        client.newCall(request).execute().use { response ->
-            val body = response.body ?: error("HTTP ${response.code} $url 没有响应体")
-            if (response.code !in 200..299) error("HTTP ${response.code} $url")
-            val reported = response.header("Content-Length")?.toLongOrNull()
-            dest.outputStream().use { output ->
-                body.byteStream().use { input ->
-                    ChunkCopy.copy(input, output) { written -> onProgress(written, reported ?: -1) }
+        val started = System.currentTimeMillis()
+        val call = clients().newCall(request)
+        active.set(call)
+        try {
+            call.execute().use { response ->
+                val body = response.body ?: error("HTTP ${response.code} $url 没有响应体")
+                if (response.code !in 200..299) error("HTTP ${response.code} $url")
+                val reported = response.header("Content-Length")?.toLongOrNull()
+                dest.outputStream().use { output ->
+                    body.byteStream().use { input ->
+                        ChunkCopy.copy(input, output) { written -> onProgress(written, reported ?: -1) }
+                    }
                 }
+                onProgress(dest.length(), reported ?: dest.length())
+                DashcamLog.i(
+                    "download",
+                    "写入完成 $url http=${response.code} bytes=${dest.length()} expect=${reported ?: -1}",
+                    System.currentTimeMillis() - started,
+                )
             }
-            onProgress(dest.length(), reported ?: dest.length())
+        } catch (error: Throwable) {
+            DashcamLog.e("download", "写入失败 $url", error, System.currentTimeMillis() - started)
+            throw error
+        } finally {
+            active.compareAndSet(call, null)
         }
     }
 
@@ -181,6 +239,8 @@ interface DashcamClient {
 
     /** 设备若能告诉预览是 RTSP 还是 MJPEG，就按它选地址。不知道则返回 null。 */
     fun liveFormat(): LiveFormat? = null
+    fun recordingState(): Boolean? = null
+    fun closeLiveView() {}
 
     fun enterPlayback()
     fun startRecord()

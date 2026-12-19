@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -82,7 +84,10 @@ fun DashcamLiteApp(model: DashcamViewModel) {
                         NavigationBarItem(
                             selected = tab == item,
                             onClick = {
+                                val previous = tab
                                 tab = item
+                                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "切页 ${previous.label} -> ${item.label}")
+                                if (previous == Tab.Preview && item != Tab.Preview) model.leavePreview()
                                 if (item == Tab.Files) model.loadFiles(state.kind)
                                 if (item == Tab.Preview) model.openPreview()
                                 if (item == Tab.Settings) model.loadSettings()
@@ -117,7 +122,7 @@ fun DashcamLiteApp(model: DashcamViewModel) {
 @Composable
 private fun ConnectScreen(state: UiState, model: DashcamViewModel, padding: PaddingValues) {
     Column(
-        Modifier.fillMaxSize().padding(padding).padding(20.dp),
+        Modifier.fillMaxSize().padding(padding).padding(20.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("行车记录仪Lite", style = MaterialTheme.typography.headlineMedium, color = Color.White)
@@ -138,6 +143,7 @@ private fun ConnectScreen(state: UiState, model: DashcamViewModel, padding: Padd
         } else {
             Text("当前未连接。连接成功后可以预览、下载照片和视频。", color = Color(0xFF9BB4C8))
         }
+        LogActions()
     }
 }
 
@@ -215,6 +221,7 @@ private fun FilesScreen(state: UiState, model: DashcamViewModel, padding: Paddin
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = model::downloadSelected, enabled = state.selected.isNotEmpty()) { Text("下载") }
             OutlinedButton(onClick = model::deleteSelected, enabled = state.selected.isNotEmpty()) { Text("删除") }
+            if (state.busy) OutlinedButton(onClick = model::cancelTransfer) { Text("取消") }
         }
         state.downloads.forEach { row ->
             Column {
@@ -350,7 +357,10 @@ private fun FilePreviewDialog(
         }
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            model.cancelTransfer()
+            onDismiss()
+        },
         title = { Text(file.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -372,7 +382,18 @@ private fun FilePreviewDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = {
+            TextButton(onClick = {
+                model.cancelTransfer()
+                onDismiss()
+            }) { Text("关闭") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                model.cancelTransfer()
+                onDismiss()
+            }) { Text("取消读取") }
+        },
     )
 }
 
@@ -422,6 +443,7 @@ private fun SettingsScreen(state: UiState, model: DashcamViewModel, padding: Pad
                 }
             }
         }
+        item { LogActions() }
         item {
             Text("关于", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
             Text("只保留连接记录仪、预览、回放下载和设备设置。没有广告、账号、论坛和推送。", color = Color(0xFF9BB4C8))
@@ -440,6 +462,42 @@ private fun SettingsScreen(state: UiState, model: DashcamViewModel, padding: Pad
                 }) { Text("格式化") }
             },
             dismissButton = { TextButton(onClick = { confirmFormat = false }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun LogActions() {
+    val context = LocalContext.current
+    var show by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("诊断日志", color = Color.White)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }
+                    .onFailure { note = it.message ?: "分享失败" }
+            }) { Text("分享日志") }
+            OutlinedButton(onClick = {
+                note = runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
+                    .getOrElse { it.message ?: "保存失败" }
+            }) { Text("保存日志") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { show = true }) { Text("查看最近日志") }
+            OutlinedButton(onClick = {
+                com.niasand.dashcamlite.log.AppLogStore.clear()
+                note = "日志已清空"
+            }) { Text("清空日志") }
+        }
+        if (note.isNotBlank()) Text(note, color = Color(0xFF9BB4C8))
+    }
+    if (show) {
+        AlertDialog(
+            onDismissRequest = { show = false },
+            title = { Text("最近日志") },
+            text = { Text(com.niasand.dashcamlite.log.AppLogStore.recentText().ifBlank { "还没有日志" }) },
+            confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } },
         )
     }
 }

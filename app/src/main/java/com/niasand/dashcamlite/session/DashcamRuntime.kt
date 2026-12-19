@@ -7,6 +7,8 @@ import com.niasand.dashcamlite.protocol.FileDownloader
 import com.niasand.dashcamlite.protocol.DeviceInfo
 import com.niasand.dashcamlite.protocol.JieliClient
 import com.niasand.dashcamlite.protocol.MediaFile
+import com.niasand.dashcamlite.protocol.DashcamLog
+import com.niasand.dashcamlite.protocol.HisiliconClient
 import com.niasand.dashcamlite.protocol.allowAutoResume
 import com.niasand.dashcamlite.protocol.LiveAttempt
 import com.niasand.dashcamlite.protocol.LiveCatalog
@@ -41,6 +43,7 @@ object DashcamRuntime {
 
     /** 每次占用记录仪前再绑一次 Wi-Fi。由界面在 attach 时装上。 */
     var beforeLink: () -> Unit = {}
+    var localIp: () -> String = { "" }
 
     private val heartbeat = AtomicBoolean(false)
     private val pauseHeartbeat = AtomicBoolean(false)
@@ -54,9 +57,16 @@ object DashcamRuntime {
     fun connect(host: String): DeviceInfo {
         disconnect(sendResume = false)
         val http = DashcamLink.transport()
+        DashcamLog.i("session", "开始探测 $host bound=${DashcamLink.current()}")
         val found = ProtocolDetector.detect(host, http)
             ?: error("在 $host 上没有识别到记录仪。请确认手机已连上记录仪热点。")
+        if (found is HisiliconClient) found.localIp = localIp().ifBlank { "0.0.0.0" }
+        if (found is JieliClient) {
+            found.socketBinder = { socket -> DashcamLink.current()?.bindSocket(socket) }
+        }
+        DashcamLog.i("session", "识别为 ${found.vendor}，开始握手")
         val device = found.handshake()
+        DashcamLog.i("session", "握手完成 vendor=${device.vendor} fw=${device.firmware} recording=${device.recording} sd=${device.sdStatusText}")
         synchronized(lock) {
             client = found
             info = device
@@ -83,6 +93,13 @@ object DashcamRuntime {
     fun openLive(): List<LiveAttempt> = withCamera {
         val current = requireClient()
         current.openLiveView()
+        if (allowAutoResume(userStopped)) {
+            DashcamLog.i("live", "用户没有手动停录，按 3001 再 2001 恢复录像")
+            runCatching { current.resumeRecording() }
+                .onFailure { DashcamLog.e("live", "恢复录像失败", it) }
+        } else {
+            DashcamLog.i("live", "用户已手动停录，预览时不自动开录")
+        }
         inPlayback = false
         val format = runCatching { current.liveFormat() }.getOrNull()
         val hostOnly = current.host.substringBefore(':')
@@ -100,8 +117,11 @@ object DashcamRuntime {
      */
     fun <T> withCamera(block: () -> T): T {
         beforeLink()
+        val waitAt = System.currentTimeMillis()
         val lockedHere = !link.isHeldByCurrentThread
         if (lockedHere) link.lock()
+        val waited = System.currentTimeMillis() - waitAt
+        if (waited > 20) DashcamLog.i("lock", "等到连接锁", waited)
         pauseDepth.incrementAndGet()
         pauseHeartbeat.set(true)
         try {
@@ -116,8 +136,30 @@ object DashcamRuntime {
         withCamera {
             requireClient().stopRecord()
             userStopped = true
+            DashcamLog.i("record", "手动停止录像")
         }
     }
+
+    fun leavePreview() {
+        withCamera {
+            val current = client ?: return@withCamera
+            current.closeLiveView()
+            if (allowAutoResume(userStopped)) {
+                DashcamLog.i("live", "离开预览，恢复录像")
+                current.resumeRecording()
+                inPlayback = false
+                resumed.set(true)
+            } else {
+                DashcamLog.i("live", "离开预览，保持用户停止的录像状态")
+            }
+        }
+    }
+
+    fun cancelTransfer() {
+        DashcamLink.cancelActive()
+    }
+
+    fun recordingNow(): Boolean? = runCatching { client?.recordingState() }.getOrNull()
 
     fun startRecording() {
         withCamera {
@@ -153,8 +195,15 @@ object DashcamRuntime {
     }
 
     fun ensureRecording() {
-        if (!allowAutoResume(userStopped)) return
-        if (!link.tryLock()) return
+        if (!allowAutoResume(userStopped)) {
+            DashcamLog.i("record", "退到后台，用户已停录，不自动恢复")
+            return
+        }
+        beforeLink()
+        if (!link.tryLock()) {
+            DashcamLog.w("record", "退到后台时连接正忙，这次没有恢复录像")
+            return
+        }
         try {
             if (pauseHeartbeat.get()) return
             val current = client ?: return
@@ -186,8 +235,11 @@ object DashcamRuntime {
         closeNotify()
         val current = client
         if (sendResume && current != null && !resumed.get() && allowAutoResume(userStopped)) {
+            DashcamLog.i("record", "断开前恢复录像")
             runCatching { current.resumeRecording() }
             resumed.set(true)
+        } else if (sendResume) {
+            DashcamLog.i("record", "断开时不恢复录像 userStopped=$userStopped resumed=${resumed.get()}")
         }
         userStopped = false
         runCatching { current?.close() }
@@ -230,8 +282,9 @@ object DashcamRuntime {
                         link.unlock()
                     }
                 }
+                val interval = if (client is HisiliconClient) 3000L else 5000L
                 try {
-                    Thread.sleep(5000)
+                    Thread.sleep(interval)
                 } catch (_: InterruptedException) {
                     break
                 }

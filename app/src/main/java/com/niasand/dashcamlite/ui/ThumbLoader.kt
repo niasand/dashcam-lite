@@ -15,6 +15,7 @@ import com.niasand.dashcamlite.protocol.looksLikeCameraErrorBody
 import com.niasand.dashcamlite.protocol.readAtMost
 import com.niasand.dashcamlite.protocol.thumbCandidates
 import com.niasand.dashcamlite.protocol.thumbPlan
+import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.thumbSampleSize
 import com.niasand.dashcamlite.session.DashcamRuntime
 import okhttp3.Request
@@ -36,6 +37,7 @@ object ThumbLoader {
                     DashcamRuntime.withCamera { fetch(cacheDir, url) }
                 }.getOrNull()
                 if (bitmap != null) return bitmap
+                DashcamLog.w("thumb", "这个地址没有得到图片 $url")
             }
         }
         return null
@@ -46,16 +48,19 @@ object ThumbLoader {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
         client.newCall(Request.Builder().url(url).header("Connection", "close").build()).execute().use { response ->
+            val length = response.body?.contentLength()?.takeIf { it >= 0 }
+            DashcamLog.i("thumb", "URL $url http=${response.code} length=$length type=${response.header("Content-Type")}")
             if (response.code !in 200..299) return null
             val body = response.body ?: return null
-            val length = body.contentLength().takeIf { it >= 0 }
             body.byteStream().use { raw ->
                 val sniffed = ByteArray(16)
                 val read = raw.read(sniffed)
                 if (read <= 0) return null
                 val head = if (read == sniffed.size) sniffed else sniffed.copyOf(read)
                 if (looksLikeCameraErrorBody(head, length ?: head.size.toLong())) return null
-                return when (thumbPlan(length, head)) {
+                val plan = thumbPlan(length, head)
+                DashcamLog.i("thumb", "解码分支 $plan $url")
+                return when (plan) {
                     ThumbPlan.SKIP -> null
                     ThumbPlan.EMBEDDED -> {
                         val rest = readAtMost(raw, THUMB_INLINE_BYTES - head.size)
@@ -74,7 +79,11 @@ object ThumbLoader {
                             output.write(head)
                             ChunkCopy.copyAtMost(raw, output, THUMB_PHOTO_BYTES - head.size)
                         }
+                        val truncated = dest.length() >= THUMB_PHOTO_BYTES
                         try {
+                            if (truncated) {
+                                DashcamLog.w("thumb", "照片超过上限，仍尝试解码已写入的 ${dest.length()} 字节 $url")
+                            }
                             decodeFile(dest)
                         } finally {
                             dest.delete()
