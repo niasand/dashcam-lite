@@ -126,6 +126,8 @@ class WifiBinder(context: Context) {
         return ok
     }
 
+    fun currentSsidForLog(): String = currentSsid()
+
     fun localIpv4(): String {
         val network = DashcamLink.current() ?: return ""
         val link = connectivity.getLinkProperties(network) ?: return ""

@@ -31,15 +31,18 @@ object ThumbLoader {
 
     fun load(cacheDir: File, vendor: String, host: String, file: MediaFile): Bitmap? {
         val urls = thumbCandidates(vendor, host, file)
+        var reason = "没有可用地址"
         synchronized(gate) {
             for (url in urls) {
-                val bitmap = runCatching {
+                val result = runCatching {
                     DashcamRuntime.withCamera { fetch(cacheDir, url) }
-                }.getOrNull()
+                }
+                val bitmap = result.getOrNull()
                 if (bitmap != null) return bitmap
-                DashcamLog.w("thumb", "这个地址没有得到图片 $url")
+                reason = result.exceptionOrNull()?.message ?: "解码返回空"
             }
         }
+        DashcamLog.w("thumb", "缩略图失败 ${file.name} 原因=$reason")
         return null
     }
 
@@ -49,28 +52,26 @@ object ThumbLoader {
             .build()
         client.newCall(Request.Builder().url(url).header("Connection", "close").build()).execute().use { response ->
             val length = response.body?.contentLength()?.takeIf { it >= 0 }
-            DashcamLog.i("thumb", "URL $url http=${response.code} length=$length type=${response.header("Content-Type")}")
-            if (response.code !in 200..299) return null
-            val body = response.body ?: return null
+            if (response.code !in 200..299) error("网络失败 HTTP ${response.code}")
+            val body = response.body ?: error("网络失败 没有响应体")
             body.byteStream().use { raw ->
                 val sniffed = ByteArray(16)
                 val read = raw.read(sniffed)
-                if (read <= 0) return null
+                if (read <= 0) error("网络失败 响应是空的")
                 val head = if (read == sniffed.size) sniffed else sniffed.copyOf(read)
-                if (looksLikeCameraErrorBody(head, length ?: head.size.toLong())) return null
+                if (looksLikeCameraErrorBody(head, length ?: head.size.toLong())) error("网络失败 返回的不是图片")
                 val plan = thumbPlan(length, head)
-                DashcamLog.i("thumb", "解码分支 $plan $url")
                 return when (plan) {
-                    ThumbPlan.SKIP -> null
+                    ThumbPlan.SKIP -> error("解码返回空 内容不是图片")
                     ThumbPlan.EMBEDDED -> {
                         val rest = readAtMost(raw, THUMB_INLINE_BYTES - head.size)
-                        val jpeg = findEmbeddedJpeg(concatBytes(head, rest.bytes)) ?: return null
-                        decodeBytes(jpeg)
+                        val jpeg = findEmbeddedJpeg(concatBytes(head, rest.bytes)) ?: error("解码返回空 录像前缀里没有 JPEG")
+                        decodeBytes(jpeg) ?: error("解码返回空")
                     }
                     ThumbPlan.INLINE -> {
                         val rest = readAtMost(raw, (THUMB_INLINE_BYTES - head.size).coerceAtLeast(0))
-                        val image = inlineImage(concatBytes(head, rest.bytes), rest.eof) ?: return null
-                        decodeBytes(image)
+                        val image = inlineImage(concatBytes(head, rest.bytes), rest.eof) ?: error("解码返回空 图片不完整")
+                        decodeBytes(image) ?: error("解码返回空")
                     }
                     ThumbPlan.PHOTO_FILE -> {
                         val dest = File(cacheDir, "thumb-${url.hashCode()}.part")
@@ -84,7 +85,7 @@ object ThumbLoader {
                             if (truncated) {
                                 DashcamLog.w("thumb", "照片超过上限，仍尝试解码已写入的 ${dest.length()} 字节 $url")
                             }
-                            decodeFile(dest)
+                            decodeFile(dest) ?: error("解码返回空")
                         } finally {
                             dest.delete()
                         }

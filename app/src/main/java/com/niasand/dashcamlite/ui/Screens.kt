@@ -353,6 +353,8 @@ private fun FilePreviewDialog(
     LaunchedEffect(file.url) {
         val staged = runCatching { model.stageForPreview(file) { progress = it } }
         staged.onSuccess { localPath = it }.onFailure {
+            com.niasand.dashcamlite.protocol.DashcamLog.e("preview", "预览失败 ${file.name}", it)
+            com.niasand.dashcamlite.protocol.DashcamLog.flush()
             playError = explainOperation("预览 ${file.name}", vendor.ifBlank { "未知" }, host, it, DashcamLink.bound())
         }
     }
@@ -487,10 +489,12 @@ private fun LogActions() {
         Text("诊断日志", color = Color.White)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
+                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击分享日志")
                 runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }
                     .onFailure { note = it.message ?: "分享失败" }
             }) { Text("分享日志") }
             OutlinedButton(onClick = {
+                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击保存日志")
                 note = runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
                     .getOrElse { it.message ?: "保存失败" }
             }) { Text("保存日志") }
@@ -498,6 +502,7 @@ private fun LogActions() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { show = true }) { Text("查看最近日志") }
             OutlinedButton(onClick = {
+                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击清空日志")
                 com.niasand.dashcamlite.log.AppLogStore.clear()
                 note = "日志已清空"
             }) { Text("清空日志") }

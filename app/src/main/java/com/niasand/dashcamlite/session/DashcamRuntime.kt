@@ -56,6 +56,8 @@ object DashcamRuntime {
 
     fun connect(host: String): DeviceInfo {
         disconnect(sendResume = false)
+        DashcamLog.beginSession()
+        DashcamLog.i("session", "新会话开始")
         val http = DashcamLink.transport()
         DashcamLog.i("session", "开始探测 $host bound=${DashcamLink.current()}")
         val found = ProtocolDetector.detect(host, http)
@@ -264,6 +266,8 @@ object DashcamRuntime {
         settings = emptyList()
         inPlayback = false
         message = "未连接"
+        DashcamLog.i("session", "会话结束")
+        DashcamLog.endSession()
     }
 
     /** 进程被系统回收前能跑到的最安全动作：把录像打开，再停心跳。 */

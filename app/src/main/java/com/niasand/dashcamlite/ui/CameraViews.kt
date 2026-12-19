@@ -176,7 +176,13 @@ private fun StreamPicture(
                 }
                 if (showed != true) report("超时没有画面 $url")
             } else {
+                val deadline = System.currentTimeMillis() + 8_000
+                var warned = false
                 while (isActive) {
+                    if (!warned && !sawFrame.get() && System.currentTimeMillis() >= deadline) {
+                        warned = true
+                        DashcamLog.w("live", "本地预览超过 8 秒仍在缓冲，还没有首帧 $url")
+                    }
                     kotlinx.coroutines.delay(400)
                 }
             }

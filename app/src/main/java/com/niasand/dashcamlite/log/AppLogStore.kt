@@ -22,6 +22,9 @@ object AppLogStore {
     private lateinit var log: RotatingLog
     private lateinit var app: Context
 
+    @Volatile
+    var snapshot: (() -> String)? = null
+
     fun install(context: Context) {
         if (this::log.isInitialized) return
         app = context.applicationContext
@@ -69,7 +72,8 @@ object AppLogStore {
 
     fun mergedFile(): File {
         val out = File(app.cacheDir, "dashcam-lite-log.txt")
-        out.writeText(log.mergedText())
+        val head = runCatching { snapshot?.invoke() }.getOrNull().orEmpty()
+        out.writeText(if (head.isBlank()) log.mergedText() else head + "\n\n" + log.mergedText())
         return out
     }
 

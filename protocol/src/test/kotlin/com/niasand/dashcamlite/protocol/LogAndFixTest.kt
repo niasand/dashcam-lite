@@ -71,6 +71,38 @@ class LogAndFixTest {
     }
 
     @Test
+    fun sessionIdAndExportSnapshotStayFreeOfSecrets() {
+        val lines = mutableListOf<String>()
+        DashcamLog.writer = { lines += it }
+        try {
+            val id = DashcamLog.beginSession()
+            DashcamLog.i("ui", "点击下载")
+            assertTrue(id.startsWith("S"))
+            assertTrue(lines.single().contains(" $id "))
+            val snap = formatExportSnapshot(
+                versionName = "1.1.9",
+                versionCode = 11,
+                model = "Pixel",
+                android = "14",
+                freeBytes = 1234,
+                gateway = "192.168.1.254",
+                localIp = "192.168.1.20",
+                ssid = "CARDV",
+                bound = true,
+                vendor = "novatek",
+                firmware = "1.0",
+            )
+            assertTrue(snap.contains("192.168.1.254"))
+            assertTrue(snap.contains("novatek"))
+            assertFalse(snap.contains("password", ignoreCase = true))
+            DashcamLog.endSession()
+        } finally {
+            DashcamLog.writer = null
+            DashcamLog.endSession()
+        }
+    }
+
+    @Test
     fun jieliFileUrlUsesPort8080() {
         val files = JieliClient.parseFileJson("""{"name":"a.MOV","path":"mnt/a.MOV"}""", "192.168.1.1")
         assertEquals("http://192.168.1.1:8080/mnt/a.MOV", files.single().url)

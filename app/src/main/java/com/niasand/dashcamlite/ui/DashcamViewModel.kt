@@ -19,7 +19,11 @@ import com.niasand.dashcamlite.protocol.SettingItem
 import com.niasand.dashcamlite.service.ConnectionService
 import com.niasand.dashcamlite.session.DashcamRuntime
 import com.niasand.dashcamlite.session.GalleryStore
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,6 +63,22 @@ class DashcamViewModel : ViewModel() {
     private lateinit var gallery: GalleryStore
     private lateinit var app: Context
     private lateinit var viewModes: FileViewModeStore
+    private val scopeJob = SupervisorJob()
+    private val scope = CoroutineScope(
+        scopeJob + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
+            com.niasand.dashcamlite.protocol.DashcamLog.e("coroutine", "未捕获异常", error)
+            com.niasand.dashcamlite.protocol.DashcamLog.flush()
+        },
+    )
+
+    override fun onCleared() {
+        scope.cancel()
+        super.onCleared()
+    }
+
+    private fun crumb(text: String) {
+        com.niasand.dashcamlite.protocol.DashcamLog.i("ui", text)
+    }
 
     fun attach(context: Context) {
         if (this::app.isInitialized) return
@@ -68,7 +88,8 @@ class DashcamViewModel : ViewModel() {
         viewModes = FileViewModeStore(app)
         DashcamRuntime.beforeLink = { wifi.reclaim() }
         DashcamRuntime.localIp = { wifi.localIpv4() }
-        viewModelScope.launch {
+        com.niasand.dashcamlite.log.AppLogStore.snapshot = { exportSnapshot() }
+        scope.launch {
             viewModes.mode.collect { mode ->
                 state = state.copy(fileViewMode = mode)
             }
@@ -76,9 +97,10 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun setFileViewMode(mode: FileViewMode) {
+        crumb("切换文件显示 ${if (mode == FileViewMode.PREVIEW) "预览" else "列表"}")
         if (state.fileViewMode == mode) return
         state = state.copy(fileViewMode = mode)
-        viewModelScope.launch { viewModes.set(mode) }
+        scope.launch { viewModes.set(mode) }
     }
 
     fun onPermissions(result: Map<String, Boolean>) {
@@ -115,7 +137,7 @@ class DashcamViewModel : ViewModel() {
     }
 
     private fun handshake(host: String) {
-        viewModelScope.launch {
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DashcamRuntime.connect(host) }
             }
@@ -137,13 +159,16 @@ class DashcamViewModel : ViewModel() {
                     previewError = null,
                 )
             }.onFailure {
+                com.niasand.dashcamlite.protocol.DashcamLog.e("session", "连接失败 $host", it)
+                com.niasand.dashcamlite.protocol.DashcamLog.flush()
                 state = state.copy(busy = false, connected = false, status = it.message ?: "连接失败")
             }
         }
     }
 
     fun disconnect() {
-        viewModelScope.launch {
+        crumb("断开连接")
+        scope.launch {
             withContext(Dispatchers.IO) { DashcamRuntime.disconnect(sendResume = true) }
             wifi.release("user")
             ConnectionService.stop(app)
@@ -152,12 +177,13 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun loadFiles(kind: MediaKind) {
+        crumb("读取文件列表 $kind")
         if (!state.connected) {
             state = state.copy(kind = kind, files = emptyList(), status = "未连接，文件列表为空。")
             return
         }
         state = state.copy(busy = true, kind = kind)
-        viewModelScope.launch {
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DashcamRuntime.withCamera {
@@ -174,6 +200,8 @@ class DashcamViewModel : ViewModel() {
                 }
                 state = state.copy(busy = false, files = files, selected = emptySet(), status = note, recording = false)
             }.onFailure {
+                com.niasand.dashcamlite.protocol.DashcamLog.e("files", "读取文件列表失败 $kind", it)
+                com.niasand.dashcamlite.protocol.DashcamLog.flush()
                 state = state.copy(
                     busy = false,
                     status = explainOperation(
@@ -197,7 +225,8 @@ class DashcamViewModel : ViewModel() {
     fun downloadSelected() {
         val chosen = state.files.filter { it.url in state.selected }
         if (chosen.isEmpty()) return
-        viewModelScope.launch {
+        crumb("开始下载 ${chosen.size} 个文件")
+        scope.launch {
             val rows = chosen.map { DownloadRow(it.name, 0f, false, null) }.toMutableList()
             state = state.copy(downloads = rows, busy = true)
             chosen.forEachIndexed { index, file ->
@@ -208,7 +237,7 @@ class DashcamViewModel : ViewModel() {
                         DashcamRuntime.withQuietLink {
                             DashcamRuntime.fetchToFile(file, partial) { done, total ->
                                 val progress = if (total <= 0) 0f else done.toFloat() / total.coerceAtLeast(done)
-                                viewModelScope.launch(Dispatchers.Main) {
+                                scope.launch(Dispatchers.Main) {
                                     rows[index] = rows[index].copy(progress = progress)
                                     state = state.copy(downloads = rows.toList())
                                 }
@@ -262,7 +291,8 @@ class DashcamViewModel : ViewModel() {
 
     fun deleteSelected() {
         val chosen = state.files.filter { it.url in state.selected }
-        viewModelScope.launch {
+        crumb("删除 ${chosen.size} 个文件")
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DashcamRuntime.withCamera {
@@ -282,7 +312,8 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun toggleRecord() {
-        viewModelScope.launch {
+        crumb(if (state.recording) "点击停止录像" else "点击开始录像")
+        scope.launch {
             val start = !state.recording
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -312,9 +343,14 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun syncTime() {
-        viewModelScope.launch {
+        crumb("同步时间")
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DashcamRuntime.withCamera { DashcamRuntime.client?.syncTime() ?: error("尚未连接记录仪") } }
+            }
+            if (result.isFailure) {
+                com.niasand.dashcamlite.protocol.DashcamLog.e("settings", "校时失败", result.exceptionOrNull())
+                com.niasand.dashcamlite.protocol.DashcamLog.flush()
             }
             state = state.copy(
                 status = if (result.isSuccess) "时间已同步" else explainOperation(
@@ -326,9 +362,14 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun formatSd() {
-        viewModelScope.launch {
+        crumb("格式化存储卡")
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DashcamRuntime.withCamera { DashcamRuntime.client?.formatSd() ?: error("尚未连接记录仪") } }
+            }
+            if (result.isFailure) {
+                com.niasand.dashcamlite.protocol.DashcamLog.e("settings", "格式化失败", result.exceptionOrNull())
+                com.niasand.dashcamlite.protocol.DashcamLog.flush()
             }
             state = state.copy(
                 status = if (result.isSuccess) "已发送格式化指令" else explainOperation(
@@ -341,7 +382,7 @@ class DashcamViewModel : ViewModel() {
 
     fun loadSettings() {
         if (!state.connected) return
-        viewModelScope.launch {
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DashcamRuntime.withCamera { DashcamRuntime.readSettings() } }
             }
@@ -355,7 +396,8 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun writeSetting(item: SettingItem, optionId: String) {
-        viewModelScope.launch {
+        crumb("修改设置 ${item.label} -> $optionId")
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DashcamRuntime.withCamera {
@@ -364,6 +406,8 @@ class DashcamViewModel : ViewModel() {
                 }
             }
             result.onFailure {
+                com.niasand.dashcamlite.protocol.DashcamLog.e("settings", "写设置失败 ${item.label}", it)
+                com.niasand.dashcamlite.protocol.DashcamLog.flush()
                 state = state.copy(
                     status = explainOperation("写设置", state.vendor.ifBlank { "未知" }, state.host, it, DashcamLink.bound()),
                 )
@@ -373,12 +417,13 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun openPreview() {
+        crumb("打开或重试实时画面")
         if (!state.connected) {
             state = state.copy(previewError = "还没有连接记录仪，实时画面无法打开。")
             return
         }
         state = state.copy(status = "正在让记录仪打开直播…", previewError = null, liveUrl = "")
-        viewModelScope.launch {
+        scope.launch {
             val prepared = withContext(Dispatchers.IO) {
                 runCatching {
                     wifi.hold()
@@ -439,6 +484,7 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun showFile(file: MediaFile?) {
+        if (file != null) crumb("打开文件 ${file.name} 大小=${file.size}")
         state = state.copy(openFile = file)
     }
 
@@ -452,21 +498,23 @@ class DashcamViewModel : ViewModel() {
         dir.mkdirs()
         com.niasand.dashcamlite.protocol.PreviewCache.trim(dir)
         val dest = File(dir, "${file.url.hashCode()}.$ext")
+        com.niasand.dashcamlite.protocol.DashcamLog.i("preview", "开始准备 ${file.name} 列表大小=${file.size}")
         val complete = dest.exists() && file.size > 0 && dest.length() == file.size
         if (!complete) {
             DashcamRuntime.withQuietLink {
                 DashcamRuntime.fetchToFile(file, dest) { done, total ->
                     val progress = if (total > 0) done.toFloat() / total else 0f
-                    viewModelScope.launch(Dispatchers.Main) { onProgress(progress.coerceIn(0f, 1f)) }
+                    scope.launch(Dispatchers.Main) { onProgress(progress.coerceIn(0f, 1f)) }
                 }
             }
         }
+        com.niasand.dashcamlite.protocol.DashcamLog.i("preview", "准备完成 ${file.name} 本地大小=${dest.length()}")
         dest.absolutePath
     }
 
     fun leavePreview() {
         if (!state.connected) return
-        viewModelScope.launch {
+        scope.launch {
             withContext(Dispatchers.IO) { runCatching { DashcamRuntime.leavePreview() } }
             val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
             state = state.copy(
@@ -477,8 +525,27 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun cancelTransfer() {
+        crumb("取消当前传输")
         DashcamRuntime.cancelTransfer()
         state = state.copy(status = "已取消当前传输")
+    }
+
+    private fun exportSnapshot(): String {
+        val (gateway, own) = if (this::wifi.isInitialized) wifi.boundEndpoint() else null to emptyList()
+        val free = app.filesDir.usableSpace
+        return com.niasand.dashcamlite.protocol.formatExportSnapshot(
+            versionName = com.niasand.dashcamlite.BuildConfig.VERSION_NAME,
+            versionCode = com.niasand.dashcamlite.BuildConfig.VERSION_CODE,
+            model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+            android = android.os.Build.VERSION.RELEASE,
+            freeBytes = free,
+            gateway = gateway.orEmpty(),
+            localIp = own.firstOrNull().orEmpty(),
+            ssid = if (this::wifi.isInitialized) wifi.currentSsidForLog() else "",
+            bound = DashcamLink.bound(),
+            vendor = state.vendor,
+            firmware = state.firmware,
+        )
     }
 
     fun hintForSsid(ssid: String): String = when {

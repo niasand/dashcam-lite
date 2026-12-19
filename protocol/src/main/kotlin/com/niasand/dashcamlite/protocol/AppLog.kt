@@ -13,6 +13,22 @@ object DashcamLog {
     @Volatile
     var flusher: (() -> Unit)? = null
 
+    @Volatile
+    var session: String = "-"
+
+    private var sessionSeq = 0
+
+    @Synchronized
+    fun beginSession(): String {
+        sessionSeq += 1
+        session = "S" + sessionSeq.toString().padStart(2, '0')
+        return session
+    }
+
+    fun endSession() {
+        session = "-"
+    }
+
     fun flush() {
         runCatching { flusher?.invoke() }
     }
@@ -34,10 +50,31 @@ object DashcamLog {
     private fun write(level: String, tag: String, message: String, elapsedMs: Long?) {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val cost = if (elapsedMs == null) "" else " ${elapsedMs}ms"
-        val line = redactSecrets("$stamp $level/$tag$cost ${message}")
+        val line = redactSecrets("$stamp $level/$tag $session$cost ${message}")
         writer?.invoke(line)
     }
 }
+
+fun formatExportSnapshot(
+    versionName: String,
+    versionCode: Int,
+    model: String,
+    android: String,
+    freeBytes: Long,
+    gateway: String,
+    localIp: String,
+    ssid: String,
+    bound: Boolean,
+    vendor: String,
+    firmware: String,
+): String = listOf(
+    "导出快照",
+    "app=$versionName ($versionCode)",
+    "phone=$model Android $android",
+    "freeBytes=$freeBytes",
+    "gateway=${gateway.ifBlank { "-" }} localIp=${localIp.ifBlank { "-" }} ssid=${ssid.ifBlank { "-" }}",
+    "bound=$bound vendor=${vendor.ifBlank { "-" }} firmware=${firmware.ifBlank { "-" }}",
+).joinToString("\n")
 
 fun redactSecrets(text: String): String {
     var out = text
