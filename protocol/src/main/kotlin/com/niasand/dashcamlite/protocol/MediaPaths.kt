@@ -134,6 +134,25 @@ object LiveCatalog {
         host: String,
         rtspPortOpen: Boolean,
         format: LiveFormat? = null,
+        preferred: String? = null,
+    ): List<LiveAttempt> {
+        val ordered = attemptsDefault(vendor, host, rtspPortOpen, format)
+        val link = preferred?.trim().orEmpty()
+        if (link.isBlank()) return ordered
+        val head = if (link.startsWith("rtsp", true)) {
+            listOf(LiveAttempt(link, false), LiveAttempt(link, true))
+        } else {
+            listOf(LiveAttempt(link, false))
+        }
+        val rest = ordered.filterNot { it.url.trimEnd('/') == link.trimEnd('/') }
+        return head + rest
+    }
+
+    private fun attemptsDefault(
+        vendor: String,
+        host: String,
+        rtspPortOpen: Boolean,
+        format: LiveFormat?,
     ): List<LiveAttempt> {
         val urls = of(vendor, host)
         val mjpeg = urls.filter { isMjpeg(it) }.distinctBy { it.trimEnd('/') }
@@ -159,10 +178,25 @@ enum class LiveFormat { RTSP, MJPEG }
 
 data class LiveAttempt(val url: String, val rtpOverTcp: Boolean = false)
 
-/** 联咏 cmd=2019 的 Value：0 是 HTTP MJPEG，1 是 RTSP。没有 Value 就不猜。 */
+/** 联咏 cmd=2019 的 Value：0 是 HTTP MJPEG，1 是 RTSP。没有 Value 时看 MovieLiveViewLink。 */
 fun parseNovatekLiveFormat(xml: String): LiveFormat? = when (XmlSnips.first(xml, "Value")?.trim()?.toIntOrNull()) {
     0 -> LiveFormat.MJPEG
     1 -> LiveFormat.RTSP
+    else -> liveFormatOf(parseNovatekLiveLink(xml).orEmpty())
+}
+
+/** 这台固件的 cmd=2019 把地址放在 MovieLiveViewLink，不一定带 Value。 */
+fun parseNovatekLiveLink(xml: String): String? {
+    val link = XmlSnips.first(xml, "MovieLiveViewLink")
+        ?: XmlSnips.first(xml, "PhotoLiveViewLink")
+        ?: return null
+    val trimmed = link.trim()
+    return trimmed.takeIf { it.startsWith("rtsp://", true) || it.startsWith("http://", true) }
+}
+
+fun liveFormatOf(url: String): LiveFormat? = when {
+    url.startsWith("rtsp://", true) -> LiveFormat.RTSP
+    url.startsWith("http://", true) -> LiveFormat.MJPEG
     else -> null
 }
 

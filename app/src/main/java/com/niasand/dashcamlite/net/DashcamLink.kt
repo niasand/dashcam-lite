@@ -18,13 +18,20 @@ import java.util.concurrent.atomic.AtomicReference
 object DashcamLink {
     private val bound = AtomicReference<Network?>(null)
     private val active = AtomicReference<Call?>(null)
+    @Volatile var usable: Boolean = false
+        private set
 
     private val commands = OkHttpTransport { client(readSeconds = 12, callSeconds = 18) }
     private val files = OkHttpTransport { client(readSeconds = 20, callSeconds = 0) }
 
     fun set(network: Network?) {
         bound.set(network)
+        if (network == null) usable = false
         DashcamLog.i("net", "绑定网络句柄 ${network ?: "无"}")
+    }
+
+    fun markUsable(value: Boolean) {
+        usable = value && bound.get() != null
     }
 
     fun current(): Network? = bound.get()

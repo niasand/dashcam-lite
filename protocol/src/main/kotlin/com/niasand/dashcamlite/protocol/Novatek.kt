@@ -144,9 +144,15 @@ class NovatekClient(
         runCatching { get(CMD_LIVEVIEW, par = "1") }
     }
 
+    private var lastLiveLink: String? = null
+
     override fun liveFormat(): LiveFormat? = runCatching {
-        parseNovatekLiveFormat(get(CMD_LIVE_FMT))
+        val xml = get(CMD_LIVE_FMT)
+        lastLiveLink = parseNovatekLiveLink(xml)
+        parseNovatekLiveFormat(xml)
     }.getOrNull()
+
+    override fun liveLink(): String? = lastLiveLink
 
     override fun syncTime(now: Date) {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(now)

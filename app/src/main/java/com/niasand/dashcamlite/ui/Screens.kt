@@ -87,8 +87,13 @@ fun DashcamLiteApp(model: DashcamViewModel) {
                                 val previous = tab
                                 tab = item
                                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "切页 ${previous.label} -> ${item.label}")
-                                if (previous == Tab.Preview && item != Tab.Preview) model.leavePreview()
-                                if (item == Tab.Files) model.loadFiles(state.kind)
+                                if (previous == Tab.Preview && item == Tab.Files) {
+                                    model.loadFiles(state.kind, fromPreview = true)
+                                } else {
+                                    if (previous == Tab.Preview && item != Tab.Preview) model.leavePreview(item.label)
+                                    if (previous == Tab.Files && item == Tab.Connect) model.resumeAfterFiles()
+                                    if (item == Tab.Files) model.loadFiles(state.kind)
+                                }
                                 if (item == Tab.Preview) model.openPreview()
                                 if (item == Tab.Settings) model.loadSettings()
                             },

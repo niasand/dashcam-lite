@@ -51,6 +51,8 @@ object DashcamRuntime {
     private val link = ReentrantLock()
     private var heartbeatThread: Thread? = null
     private var notifySocket: Socket? = null
+    private var notifyThread: Thread? = null
+    private val notifyGate = com.niasand.dashcamlite.protocol.NotifyGate()
     private val resumed = AtomicBoolean(false)
     private val lock = Any()
 
@@ -110,17 +112,20 @@ object DashcamRuntime {
         } else {
             DashcamLog.i("live", "直播格式 ${format ?: "未知"}")
         }
+        val link = current.liveLink()
+        if (!link.isNullOrBlank()) DashcamLog.i("live", "cmd=2019 给出地址 $link")
         val hostOnly = current.host.substringBefore(':')
-        val portOpen = when (format) {
-            LiveFormat.RTSP -> true
-            LiveFormat.MJPEG -> false
-            null -> {
+        val portOpen = when {
+            !link.isNullOrBlank() && link.startsWith("rtsp", true) -> true
+            format == LiveFormat.RTSP -> true
+            format == LiveFormat.MJPEG -> false
+            else -> {
                 val probed = rtspReachable(hostOnly)
                 DashcamLog.i("live", "554 探测 $hostOnly 打开=$probed")
                 probed
             }
         }
-        val attempts = LiveCatalog.attempts(current.vendor, current.host, portOpen, format)
+        val attempts = LiveCatalog.attempts(current.vendor, current.host, portOpen, format, link)
         DashcamLog.i("live", "候选流 " + attempts.joinToString { "${it.url} tcp=${it.rtpOverTcp}" })
         attempts
     }
@@ -154,18 +159,32 @@ object DashcamRuntime {
         }
     }
 
-    fun leavePreview() {
+    fun leavePreview(resume: Boolean) {
         withCamera {
             val current = client ?: return@withCamera
             current.closeLiveView()
-            if (allowAutoResume(userStopped)) {
+            if (resume && allowAutoResume(userStopped)) {
                 DashcamLog.i("live", "离开预览，恢复录像")
                 current.resumeRecording()
                 inPlayback = false
                 resumed.set(true)
             } else {
-                DashcamLog.i("live", "离开预览，保持用户停止的录像状态")
+                DashcamLog.i("live", "离开预览，不恢复录像 resume=$resume userStopped=$userStopped")
             }
+        }
+    }
+
+    fun resumeAfterFiles() {
+        if (!allowAutoResume(userStopped)) {
+            DashcamLog.i("record", "离开文件页，用户已停录，不恢复录像")
+            return
+        }
+        withCamera {
+            val current = client ?: return@withCamera
+            DashcamLog.i("record", "离开文件页，恢复录像")
+            current.resumeRecording()
+            inPlayback = false
+            resumed.set(true)
         }
     }
 
@@ -185,7 +204,7 @@ object DashcamRuntime {
     private fun rtspReachable(host: String): Boolean = try {
         Socket().use { socket ->
             DashcamLink.current()?.bindSocket(socket)
-            socket.connect(InetSocketAddress(host, 554), 700)
+            socket.connect(InetSocketAddress(host, 554), 1200)
         }
         true
     } catch (error: Exception) {
@@ -251,12 +270,12 @@ object DashcamRuntime {
         stopHeartbeat()
         closeNotify()
         val current = client
-        if (sendResume && current != null && !resumed.get() && allowAutoResume(userStopped)) {
+        if (sendResume && current != null && !resumed.get() && allowAutoResume(userStopped) && DashcamLink.bound() && DashcamLink.usable) {
             DashcamLog.i("record", "断开前恢复录像")
             runCatching { current.resumeRecording() }
             resumed.set(true)
         } else if (sendResume) {
-            DashcamLog.i("record", "断开时不恢复录像 userStopped=$userStopped resumed=${resumed.get()}")
+            DashcamLog.i("record", "断开时不恢复录像 userStopped=$userStopped resumed=${resumed.get()} bound=${DashcamLink.bound()} usable=${DashcamLink.usable}")
         }
         userStopped = false
         runCatching { current?.close() }
@@ -319,22 +338,32 @@ object DashcamRuntime {
         heartbeat.set(false)
         heartbeatThread?.interrupt()
         heartbeatThread = null
+        stopNotify()
     }
 
     private fun startNotifySocket(host: String) {
-        thread(name = "dashcam-notify", isDaemon = true) {
-            while (heartbeat.get()) {
+        stopNotify()
+        val token = notifyGate.start()
+        notifyThread = thread(name = "dashcam-notify", isDaemon = true) {
+            var step = 0
+            var immediate = 0
+            while (heartbeat.get() && notifyGate.active(token)) {
+                val started = System.currentTimeMillis()
+                var lines = 0
                 try {
                     val socket = Socket()
                     DashcamLink.current()?.bindSocket(socket)
                     socket.connect(InetSocketAddress(host, NovatekClient.NOTIFY_PORT), 5000)
+                    if (!notifyGate.active(token)) {
+                        socket.close()
+                        break
+                    }
                     notifySocket = socket
                     socket.soTimeout = 0
                     DashcamLog.i("notify", "3333 已连接 $host bound=${DashcamLink.current()}")
                     val reader = socket.getInputStream().bufferedReader()
                     var pendingStatus = false
-                    var lines = 0
-                    while (heartbeat.get()) {
+                    while (heartbeat.get() && notifyGate.active(token)) {
                         val line = reader.readLine() ?: break
                         lines++
                         if (pendingStatus) {
@@ -347,13 +376,49 @@ object DashcamRuntime {
                             DashcamLog.i("notify", "通知摘要 ${DashcamLog.snippet(line, 120)} 已读 $lines 行")
                         }
                     }
-                    DashcamLog.w("notify", "3333 对端关闭，准备重连")
+                    val lived = System.currentTimeMillis() - started
+                    if (com.niasand.dashcamlite.protocol.NotifyReconnect.immediateClose(lived, lines)) {
+                        immediate++
+                    } else {
+                        immediate = 0
+                        step = 0
+                    }
+                    if (com.niasand.dashcamlite.protocol.NotifyReconnect.shouldStop(immediate)) {
+                        DashcamLog.w("notify", "3333 连续 $immediate 次刚连上就被关闭，停止自动重连")
+                        break
+                    }
+                    val wait = com.niasand.dashcamlite.protocol.NotifyReconnect.delayMs(step)
+                    step++
+                    DashcamLog.w("notify", "3333 对端关闭，${wait}ms 后重连")
+                    try {
+                        Thread.sleep(wait)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 } catch (error: Exception) {
-                    DashcamLog.w("notify", "3333 断开 ${error.javaClass.simpleName}: ${error.message}，2 秒后重连")
-                    Thread.sleep(2000)
+                    if (!heartbeat.get() || !notifyGate.active(token)) break
+                    val wait = com.niasand.dashcamlite.protocol.NotifyReconnect.delayMs(step)
+                    step++
+                    DashcamLog.w("notify", "3333 断开 ${error.javaClass.simpleName}: ${error.message}，${wait}ms 后重连")
+                    try {
+                        Thread.sleep(wait)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                } finally {
+                    val opened = notifySocket
+                    runCatching { opened?.close() }
+                    if (notifySocket === opened) notifySocket = null
                 }
             }
         }
+    }
+
+    private fun stopNotify() {
+        notifyGate.stop()
+        closeNotify()
+        notifyThread?.interrupt()
+        notifyThread = null
     }
 
     private fun closeNotify() {
