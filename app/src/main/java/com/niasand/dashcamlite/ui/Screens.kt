@@ -301,7 +301,7 @@ private fun stateSelected(file: MediaFile, model: DashcamViewModel): Boolean = f
 @Composable
 private fun DownloadNote(state: UiState, name: String) {
     val row = state.downloads.lastOrNull { it.name == name } ?: return
-    val line = row.error ?: if (row.done) "已保存" else return
+    val line = row.error ?: if (row.done) "已保存" else "下载中 ${(row.progress * 100).toInt()}%"
     Text(line, color = if (row.error != null) Color(0xFFFFB4A8) else Color(0xFF9BB4C8), maxLines = 3)
 }
 

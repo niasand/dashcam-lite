@@ -196,7 +196,7 @@ class OkHttpTransport(
                 )
             }
         } catch (error: Throwable) {
-            DashcamLog.e("download", "写入失败 $url", error, System.currentTimeMillis() - started)
+            DashcamLog.e("download", "写入失败 $url bytes=${dest.length()}", error, System.currentTimeMillis() - started)
             throw error
         } finally {
             active.compareAndSet(call, null)

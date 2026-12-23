@@ -96,4 +96,57 @@ class SessionFixTest {
         assertTrue(usableDashcamNetwork(null, listOf("192.168.1.20"), "192.168.1.254"))
         assertTrue(usableDashcamNetwork("192.168.1.254", emptyList(), "192.168.1.254"))
     }
+
+    @Test
+    fun cancelAndLostLinkDoNotWalkTheRestOfTheDownloadUrls() {
+        assertFalse(shouldRetryDownload(java.net.SocketException("Socket closed")))
+        assertFalse(shouldRetryDownload(java.net.ConnectException("Failed to connect to /192.168.1.254:80")))
+        assertTrue(shouldRetryDownload(java.net.SocketTimeoutException("timeout")))
+        val http = object : HttpTransport {
+            val hits = mutableListOf<String>()
+            override fun getText(url: String) = ""
+            override fun getBytes(url: String, rangeFrom: Long?) = HttpBody(200, ByteArray(0), 0)
+            override fun writeFresh(url: String, dest: java.io.File, onProgress: (Long, Long) -> Unit) {
+                hits += url
+                throw java.net.SocketException("Socket closed")
+            }
+        }
+        val dest = java.io.File.createTempFile("download", ".ts")
+        runCatching {
+            FileDownloader(http).downloadFirst(
+                listOf(
+                    "http://192.168.1.254/CARDV/Movie/a.TS",
+                    "http://192.168.1.254/DCIM/MOVIE/a.TS",
+                ),
+                dest,
+            )
+        }
+        assertEquals(1, http.hits.size)
+        dest.delete()
+    }
+
+    @Test
+    fun routerHtmlIsNotAGrainDashcam() {
+        val html = "<!DOCTYPE html><html><title>小米路由器</title><body>0</body></html>"
+        assertTrue(looksLikeHtml(html))
+        val http = RecordingTransport { html }
+        assertFalse(GrainClient("192.168.31.1", http).probe())
+        val grain = RecordingTransport { "0" }
+        assertTrue(GrainClient("192.168.201.1", grain).probe())
+    }
+
+    @Test
+    fun missingContentLengthStillUsesTheListedFileSize() {
+        assertEquals(0.5f, downloadProgress(50, -1, 100), 0.001f)
+        assertEquals(0.25f, downloadProgress(25, 100, 1000), 0.001f)
+        assertEquals(0f, downloadProgress(10, -1, 0), 0.001f)
+    }
+
+    @Test
+    fun playerErrorKeepsTheRtspPlayStatus() {
+        val error = IllegalStateException("Source error", IllegalStateException("PLAY 404"))
+        val text = playbackFailureMessage("ERROR_CODE_IO_UNSPECIFIED", error, "rtsp://192.168.1.254/xxx.mov")
+        assertTrue(text.contains("PLAY 404"))
+        assertTrue(text.contains("Source error"))
+    }
 }

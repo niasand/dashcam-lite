@@ -340,7 +340,8 @@ class GrainClient(override val host: String, private val http: HttpTransport) : 
     }
 
     override fun probe(): Boolean = runCatching {
-        get(305).contains("0")
+        val body = get(305)
+        !looksLikeHtml(body) && body.contains("0")
     }.getOrDefault(false)
 
     override fun handshake(): DeviceInfo {
