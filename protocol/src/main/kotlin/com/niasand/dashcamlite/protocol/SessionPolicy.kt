@@ -45,6 +45,35 @@ fun usableDashcamNetwork(gateway: String?, localIps: List<String>, targetHost: S
     return localIps.any { sameSubnet(it, targetHost) }
 }
 
+/** 未填 IP 时，用常见记录仪网关排除家里路由器（如 192.168.31.1）。 */
+fun likelyDashcamGateway(gateway: String?): Boolean {
+    if (gateway.isNullOrBlank()) return false
+    if (gateway in ProtocolDetector.defaultHosts) return true
+    val parts = gateway.split('.')
+    if (parts.size == 4 && parts[0] == "192" && parts[1] == "168" && parts[3] == "254") return true
+    return false
+}
+
+/**
+ * 当前 Wi-Fi 是否应绑到记录仪流量。
+ * 已填 targetHost 时按网关或同网段；未填时拒「能上网」的网络，且网关要像记录仪热点。
+ */
+fun dashcamWifiMatches(
+    gateway: String?,
+    localIps: List<String>,
+    targetHost: String,
+    internetValidated: Boolean,
+): Boolean {
+    if (!usableDashcamNetwork(gateway, localIps, targetHost)) return false
+    val host = targetHost.trim()
+    if (host.isNotBlank()) {
+        if (!gateway.isNullOrBlank() && gateway == host) return true
+        return localIps.any { sameSubnet(it, host) }
+    }
+    if (internetValidated) return false
+    return likelyDashcamGateway(gateway)
+}
+
 private fun sameSubnet(a: String, b: String): Boolean {
     val left = a.split('.')
     val right = b.split('.')
