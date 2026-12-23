@@ -33,9 +33,10 @@ class NotifyGate {
 /**
  * 离开预览时要不要恢复录像。
  * 去文件页会立刻切回放，这时再发 3001/2001 会和读列表抢锁。
+ * 去设置或连接页时记录仪应回到录像。
  */
 fun shouldResumeAfterPreview(destination: String, userStopped: Boolean): Boolean =
-    !userStopped && destination == "连接"
+    !userStopped && destination != "文件"
 
 /** 网关为空且本机地址也不在目标网段时，这块网络已经失效，不能再绑。 */
 fun usableDashcamNetwork(gateway: String?, localIps: List<String>, targetHost: String): Boolean {

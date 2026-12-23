@@ -287,12 +287,22 @@ fun playbackFailureMessage(errorCodeName: String, error: Throwable, url: String)
  * 这时再换一串地址只会把同一次超时乘上去，所以停下来把原因显示出来。
  */
 fun shouldRetryDownload(error: Throwable): Boolean {
+    if (isTimeout(error)) return false
     val text = generateSequence(error) { it.cause }.mapNotNull { it.message }.joinToString(" ")
     if (text.contains("未绑定")) return false
     if (text.contains("已取消") || text.contains("Canceled", true) || text.contains("cancelled", true)) return false
     if (text.contains("Socket closed", true) || text.contains("Socket is closed", true)) return false
     if (text.contains("Failed to connect", true) || text.contains("ECONNREFUSED", true)) return false
     if (text.contains("内存不足") || text.contains("存储空间不足")) return false
+    if (text.contains("下载不完整")) return false
+    return true
+}
+
+/** 列表 SIZE 或 Content-Length 更大时，这份文件还没下完。 */
+fun downloadComplete(actual: Long, reportedTotal: Long, listedSize: Long): Boolean {
+    if (actual <= 0L) return false
+    if (reportedTotal > 0L && actual != reportedTotal) return false
+    if (listedSize > 0L && actual < listedSize) return false
     return true
 }
 

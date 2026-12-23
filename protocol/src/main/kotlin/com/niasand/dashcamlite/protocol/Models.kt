@@ -189,6 +189,9 @@ class OkHttpTransport(
                     }
                 }
                 onProgress(dest.length(), reported ?: dest.length())
+                if (reported != null && reported > 0L && dest.length() != reported) {
+                    error("下载不完整 $url 实际=${dest.length()} Content-Length=$reported")
+                }
                 DashcamLog.i(
                     "download",
                     "写入完成 $url http=${response.code} type=${response.header("Content-Type")} ranges=${response.header("Accept-Ranges")} bytes=${dest.length()} expect=${reported ?: -1}",

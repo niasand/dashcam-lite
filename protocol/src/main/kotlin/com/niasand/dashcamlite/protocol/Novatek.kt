@@ -151,10 +151,9 @@ class NovatekClient(
             status = commandStatus(xml)
         }
         if (status != null && status != 0) {
-            DashcamLog.w("novatek", "直播仍未打开，状态 $status")
-        } else {
-            DashcamLog.i("novatek", "直播已打开")
+            error("打开直播被拒绝（状态 $status）")
         }
+        DashcamLog.i("novatek", "直播已打开")
     }
 
     private var lastLiveLink: String? = null

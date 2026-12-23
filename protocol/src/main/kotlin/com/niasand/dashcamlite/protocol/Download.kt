@@ -62,7 +62,12 @@ class FileDownloader(private val http: HttpTransport) {
      * 记录仪多数不支持 Range，带 Range 会直接 416。这里每次都整文件重下，
      * 并在正文是 XML 错误时换下一个地址。
      */
-    fun downloadFirst(urls: List<String>, dest: File, onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
+    fun downloadFirst(
+        urls: List<String>,
+        dest: File,
+        listedSize: Long = 0L,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): String {
         val targets = urls.distinct()
         var last: Throwable? = null
         val started = System.currentTimeMillis()
@@ -76,6 +81,11 @@ class FileDownloader(private val http: HttpTransport) {
                     last = IllegalStateException("HTTP 200 但不是视频或照片 $url")
                     DashcamLog.w("download", "候选不是媒体 $url bytes=${dest.length()}", System.currentTimeMillis() - attemptAt)
                     continue
+                }
+                if (!downloadComplete(dest.length(), reportedTotal = -1L, listedSize = listedSize)) {
+                    last = IllegalStateException("下载不完整 $url 实际=${dest.length()} 列表=$listedSize")
+                    DashcamLog.w("download", "候选不完整 $url bytes=${dest.length()} 列表=$listedSize", System.currentTimeMillis() - attemptAt)
+                    break
                 }
                 DashcamLog.i("download", "候选成功 $url bytes=${dest.length()}", System.currentTimeMillis() - attemptAt)
                 return url

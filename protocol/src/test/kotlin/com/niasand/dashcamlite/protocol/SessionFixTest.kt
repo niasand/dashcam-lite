@@ -84,7 +84,7 @@ class SessionFixTest {
     @Test
     fun previewToFilesDoesNotResumeRecording() {
         assertFalse(shouldResumeAfterPreview("文件", userStopped = false))
-        assertFalse(shouldResumeAfterPreview("设置", userStopped = false))
+        assertTrue(shouldResumeAfterPreview("设置", userStopped = false))
         assertTrue(shouldResumeAfterPreview("连接", userStopped = false))
         assertFalse(shouldResumeAfterPreview("连接", userStopped = true))
     }
@@ -101,7 +101,10 @@ class SessionFixTest {
     fun cancelAndLostLinkDoNotWalkTheRestOfTheDownloadUrls() {
         assertFalse(shouldRetryDownload(java.net.SocketException("Socket closed")))
         assertFalse(shouldRetryDownload(java.net.ConnectException("Failed to connect to /192.168.1.254:80")))
-        assertTrue(shouldRetryDownload(java.net.SocketTimeoutException("timeout")))
+        assertFalse(shouldRetryDownload(java.net.SocketTimeoutException("timeout")))
+        assertFalse(downloadComplete(50, -1, 100))
+        assertTrue(downloadComplete(100, 100, 100))
+        assertTrue(downloadComplete(120, -1, 100))
         val http = object : HttpTransport {
             val hits = mutableListOf<String>()
             override fun getText(url: String) = ""
@@ -133,6 +136,10 @@ class SessionFixTest {
         assertFalse(GrainClient("192.168.31.1", http).probe())
         val grain = RecordingTransport { "0" }
         assertTrue(GrainClient("192.168.201.1", grain).probe())
+        val hisiHtml = RecordingTransport { html }
+        assertFalse(HisiliconClient("192.168.31.1", hisiHtml).probe())
+        val hisi = RecordingTransport { "<Function><softversion>Hi</softversion></Function>" }
+        assertTrue(HisiliconClient("192.168.11.1", hisi).probe())
     }
 
     @Test

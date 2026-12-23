@@ -44,6 +44,8 @@ object DashcamRuntime {
     /** 每次占用记录仪前再绑一次 Wi-Fi。由界面在 attach 时装上。 */
     var beforeLink: () -> Unit = {}
     var localIp: () -> String = { "" }
+    var onSessionLost: (String) -> Unit = {}
+    @Volatile var transferOwner: TransferOwner = TransferOwner.NONE
 
     private val heartbeat = AtomicBoolean(false)
     private val pauseHeartbeat = AtomicBoolean(false)
@@ -55,6 +57,7 @@ object DashcamRuntime {
     private val notifyGate = com.niasand.dashcamlite.protocol.NotifyGate()
     private val resumed = AtomicBoolean(false)
     private val lock = Any()
+    private val heartbeatFails = AtomicInteger(0)
 
     fun connect(host: String): DeviceInfo {
         disconnect(sendResume = false)
@@ -188,6 +191,14 @@ object DashcamRuntime {
         DashcamLink.cancelActive()
     }
 
+    fun cancelPreviewTransfer() {
+        if (transferOwner == TransferOwner.PREVIEW) {
+            DashcamLink.cancelActive()
+        } else {
+            DashcamLog.i("preview", "关闭预览时没有取消正在进行的下载")
+        }
+    }
+
     fun recordingNow(): Boolean? = runCatching { client?.recordingState() }.getOrNull()
 
     fun startRecording() {
@@ -240,7 +251,23 @@ object DashcamRuntime {
         }
         beforeLink()
         if (!link.tryLock()) {
-            DashcamLog.w("record", "退到后台时连接正忙，这次没有恢复录像")
+            DashcamLog.w("record", "退到后台时连接正忙，等当前传输结束后再恢复录像")
+            thread(name = "dashcam-resume", isDaemon = true) {
+                beforeLink()
+                link.lock()
+                try {
+                    if (!allowAutoResume(userStopped)) return@thread
+                    val current = client ?: return@thread
+                    current.resumeRecording()
+                    inPlayback = false
+                    resumed.set(true)
+                    DashcamLog.i("record", "传输结束后已恢复录像")
+                } catch (error: Exception) {
+                    DashcamLog.e("record", "传输结束后恢复录像失败", error)
+                } finally {
+                    link.unlock()
+                }
+            }
             return
         }
         try {
@@ -266,7 +293,7 @@ object DashcamRuntime {
     fun fetchToFile(file: MediaFile, dest: java.io.File, onProgress: (Long, Long) -> Unit): String {
         val current = requireClient()
         val urls = DownloadUrls.candidates(current.vendor, current.host, file.remotePath, file.name)
-        return FileDownloader(DashcamLink.fileTransport()).downloadFirst(urls, dest, onProgress)
+        return FileDownloader(DashcamLink.fileTransport()).downloadFirst(urls, dest, file.size, onProgress)
     }
 
     fun disconnect(sendResume: Boolean) {
@@ -288,6 +315,8 @@ object DashcamRuntime {
         settings = emptyList()
         inPlayback = false
         message = "未连接"
+        heartbeatFails.set(0)
+        transferOwner = TransferOwner.NONE
         DashcamLog.i("session", "会话结束")
         DashcamLog.endSession()
     }
@@ -319,9 +348,16 @@ object DashcamRuntime {
                 if (!pauseHeartbeat.get() && link.tryLock()) {
                     try {
                         if (!pauseHeartbeat.get()) {
-                            runCatching { client?.heartbeat() }.onFailure {
-                                DashcamLog.w("heartbeat", "心跳失败，固件会话可能断开：${it.javaClass.simpleName} ${it.message}")
-                            }
+                            runCatching { client?.heartbeat() }
+                                .onSuccess { heartbeatFails.set(0) }
+                                .onFailure {
+                                    val fails = heartbeatFails.incrementAndGet()
+                                    DashcamLog.w("heartbeat", "心跳失败 $fails 次，固件会话可能断开：${it.javaClass.simpleName} ${it.message}")
+                                    if (fails >= 3) {
+                                        DashcamLog.e("heartbeat", "连续心跳失败，会话断开")
+                                        onSessionLost("记录仪心跳中断，连接已断开。请重新连接。")
+                                    }
+                                }
                         }
                     } finally {
                         link.unlock()
@@ -429,3 +465,5 @@ object DashcamRuntime {
         notifySocket = null
     }
 }
+
+enum class TransferOwner { NONE, DOWNLOAD, PREVIEW }
