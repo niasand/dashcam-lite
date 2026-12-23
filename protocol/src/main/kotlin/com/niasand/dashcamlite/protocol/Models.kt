@@ -239,6 +239,7 @@ interface DashcamClient {
 
     /** 设备若能告诉预览是 RTSP 还是 MJPEG，就按它选地址。不知道则返回 null。 */
     fun liveFormat(): LiveFormat? = null
+    fun liveLink(): String? = null
     fun recordingState(): Boolean? = null
     fun closeLiveView() {}
 

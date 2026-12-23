@@ -1,0 +1,99 @@
+package com.niasand.dashcamlite.protocol
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SessionFixTest {
+    @Test
+    fun notifyReconnectBacksOffAndStopsAfterImmediateCloses() {
+        assertEquals(1_000L, NotifyReconnect.delayMs(0))
+        assertEquals(2_000L, NotifyReconnect.delayMs(1))
+        assertEquals(5_000L, NotifyReconnect.delayMs(2))
+        assertEquals(10_000L, NotifyReconnect.delayMs(3))
+        assertEquals(30_000L, NotifyReconnect.delayMs(4))
+        assertEquals(30_000L, NotifyReconnect.delayMs(9))
+        assertTrue(NotifyReconnect.immediateClose(livedMs = 5, lines = 0))
+        assertFalse(NotifyReconnect.immediateClose(livedMs = 800, lines = 0))
+        assertFalse(NotifyReconnect.immediateClose(livedMs = 5, lines = 1))
+        assertFalse(NotifyReconnect.shouldStop(3))
+        assertTrue(NotifyReconnect.shouldStop(4))
+    }
+
+    @Test
+    fun notifyGateKeepsOnlyTheLatestLoop() {
+        val gate = NotifyGate()
+        val first = gate.start()
+        assertTrue(gate.active(first))
+        val second = gate.start()
+        assertFalse(gate.active(first))
+        assertTrue(gate.active(second))
+        gate.stop()
+        assertFalse(gate.active(second))
+        assertFalse(gate.active(first))
+    }
+
+    @Test
+    fun movieLiveViewLinkIsParsedAndTriedFirst() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <LIST>
+              <MovieLiveViewLink>rtsp://192.168.1.254/xxx.mov</MovieLiveViewLink>
+              <PhotoLiveViewLink>http://192.168.1.254:8192</PhotoLiveViewLink>
+            </LIST>
+        """.trimIndent()
+        assertEquals("rtsp://192.168.1.254/xxx.mov", parseNovatekLiveLink(xml))
+        assertEquals(LiveFormat.RTSP, parseNovatekLiveFormat(xml))
+        val http = RecordingTransport { url ->
+            if (url.contains("cmd=2019")) xml else RecordingTransport.defaultOk(url)
+        }
+        val client = NovatekClient("192.168.1.254", http)
+        assertEquals(LiveFormat.RTSP, client.liveFormat())
+        assertEquals("rtsp://192.168.1.254/xxx.mov", client.liveLink())
+        val attempts = LiveCatalog.attempts(
+            "novatek",
+            "192.168.1.254",
+            rtspPortOpen = true,
+            format = LiveFormat.RTSP,
+            preferred = client.liveLink(),
+        )
+        assertEquals("rtsp://192.168.1.254/xxx.mov", attempts[0].url)
+        assertFalse(attempts[0].rtpOverTcp)
+        assertEquals("rtsp://192.168.1.254/xxx.mov", attempts[1].url)
+        assertTrue(attempts[1].rtpOverTcp)
+        assertFalse(attempts[0].url.contains("xxxx.mov"))
+        assertFalse(attempts.take(2).any { it.url.contains(":8192") })
+    }
+
+    @Test
+    fun photoLiveViewLinkIsUsedWhenMovieLinkIsMissing() {
+        val xml = "<LIST><PhotoLiveViewLink>http://192.168.1.254:8192</PhotoLiveViewLink></LIST>"
+        assertEquals("http://192.168.1.254:8192", parseNovatekLiveLink(xml))
+        assertEquals(LiveFormat.MJPEG, parseNovatekLiveFormat(xml))
+        val attempts = LiveCatalog.attempts(
+            "novatek",
+            "192.168.1.254",
+            rtspPortOpen = false,
+            format = LiveFormat.MJPEG,
+            preferred = parseNovatekLiveLink(xml),
+        )
+        assertEquals("http://192.168.1.254:8192", attempts.first().url)
+    }
+
+    @Test
+    fun previewToFilesDoesNotResumeRecording() {
+        assertFalse(shouldResumeAfterPreview("文件", userStopped = false))
+        assertFalse(shouldResumeAfterPreview("设置", userStopped = false))
+        assertTrue(shouldResumeAfterPreview("连接", userStopped = false))
+        assertFalse(shouldResumeAfterPreview("连接", userStopped = true))
+    }
+
+    @Test
+    fun reclaimSkipsNetworkWithoutGatewayOrMatchingAddress() {
+        assertFalse(usableDashcamNetwork(null, emptyList(), "192.168.1.254"))
+        assertFalse(usableDashcamNetwork(null, listOf("10.0.0.8"), "192.168.1.254"))
+        assertTrue(usableDashcamNetwork(null, listOf("192.168.1.20"), "192.168.1.254"))
+        assertTrue(usableDashcamNetwork("192.168.1.254", emptyList(), "192.168.1.254"))
+    }
+}

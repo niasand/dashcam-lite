@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.niasand.dashcamlite.protocol.DashcamLog
+import com.niasand.dashcamlite.protocol.usableDashcamNetwork
 import java.net.Inet4Address
 
 /**
@@ -110,18 +111,26 @@ class WifiBinder(context: Context) {
 
     fun reclaim(except: Network? = null): Boolean {
         val current = DashcamLink.current()
-        if (current != null && current != except && stillMatches(current)) {
+        if (current != null && current != except && stillMatches(current) && usable(current)) {
             val ok = connectivity.bindProcessToNetwork(current)
+            DashcamLink.markUsable(ok)
             DashcamLog.i("wifi", "reclaim 沿用 $current bind=$ok")
             return ok
+        }
+        if (current != null && current != except && !usable(current)) {
+            DashcamLog.w("wifi", "reclaim 跳过失效网络 $current gateway=${gateway(current)} local=${localIps(current)}")
+            DashcamLink.set(null)
+            connectivity.bindProcessToNetwork(null)
         }
         val picked = pickNetwork(except)
         if (picked == null) {
             DashcamLog.w("wifi", "reclaim 没有匹配的记录仪 Wi-Fi")
+            DashcamLink.markUsable(false)
             return false
         }
         DashcamLink.set(picked)
         val ok = connectivity.bindProcessToNetwork(picked)
+        DashcamLink.markUsable(ok && usable(picked))
         DashcamLog.i("wifi", "reclaim 改绑 $picked bind=$ok gateway=${gateway(picked)} caps=${capsText(picked)}")
         return ok
     }
@@ -153,6 +162,7 @@ class WifiBinder(context: Context) {
         callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         callback = null
         DashcamLink.set(null)
+        DashcamLink.markUsable(false)
         connectivity.bindProcessToNetwork(null)
     }
 
@@ -163,8 +173,14 @@ class WifiBinder(context: Context) {
             .build()
 
     private fun accept(network: Network, onReady: (String?) -> Unit) {
+        if (!usable(network)) {
+            DashcamLog.w("wifi", "拒绝绑定失效网络 $network gateway=${gateway(network)} local=${localIps(network)}")
+            main.post { onReady(null) }
+            return
+        }
         DashcamLink.set(network)
         val ok = connectivity.bindProcessToNetwork(network)
+        DashcamLink.markUsable(ok)
         val host = gateway(network)
         DashcamLog.i(
             "wifi",
@@ -180,21 +196,26 @@ class WifiBinder(context: Context) {
     }
 
     private fun pickNetwork(except: Network?): Network? {
-        val wifi = connectivity.allNetworks.filter { it != except && isWifi(it) }
+        val wifi = connectivity.allNetworks.filter { it != except && isWifi(it) && usable(it) }
         val byHost = wifi.firstOrNull { stillMatches(it) }
         if (byHost != null) return byHost
         return wifi.firstOrNull { !isValidated(it) }
     }
 
+    private fun usable(network: Network): Boolean =
+        usableDashcamNetwork(gateway(network), localIps(network), targetHost)
+
+    private fun localIps(network: Network): List<String> {
+        val link = connectivity.getLinkProperties(network) ?: return emptyList()
+        return link.linkAddresses.mapNotNull { (it.address as? Inet4Address)?.hostAddress }
+    }
+
     private fun stillMatches(network: Network): Boolean {
+        if (!usable(network)) return false
         if (targetHost.isBlank()) return !isValidated(network)
         val gw = gateway(network)
         if (gw == targetHost) return true
-        val link = connectivity.getLinkProperties(network) ?: return false
-        return link.linkAddresses.any { address ->
-            val ip = (address.address as? Inet4Address)?.hostAddress ?: return@any false
-            sameSubnet(ip, targetHost)
-        }
+        return localIps(network).any { sameSubnet(it, targetHost) }
     }
 
     private fun sameSubnet(a: String, b: String): Boolean {

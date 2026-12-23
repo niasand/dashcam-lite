@@ -169,24 +169,30 @@ class DashcamViewModel : ViewModel() {
     fun disconnect() {
         crumb("断开连接")
         scope.launch {
-            withContext(Dispatchers.IO) { DashcamRuntime.disconnect(sendResume = true) }
+            withContext(Dispatchers.IO) {
+                wifi.hold()
+                DashcamRuntime.disconnect(sendResume = true)
+            }
             wifi.release("user")
             ConnectionService.stop(app)
             state = UiState(host = state.host, ssid = state.ssid, password = state.password, status = "已断开，并已请求记录仪恢复录像。")
         }
     }
 
-    fun loadFiles(kind: MediaKind) {
+    fun loadFiles(kind: MediaKind, fromPreview: Boolean = false) {
         crumb("读取文件列表 $kind")
         if (!state.connected) {
             state = state.copy(kind = kind, files = emptyList(), status = "未连接，文件列表为空。")
             return
         }
-        state = state.copy(busy = true, kind = kind)
+        state = state.copy(busy = true, kind = kind, liveUrl = if (fromPreview) "" else state.liveUrl)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DashcamRuntime.withCamera {
+                        if (fromPreview) {
+                            com.niasand.dashcamlite.protocol.DashcamLog.i("live", "从预览进入文件，关闭直播并切回放，不恢复录像")
+                        }
                         DashcamRuntime.enterPlaybackHolding()
                         DashcamRuntime.refreshFiles(kind)
                     }
@@ -512,15 +518,25 @@ class DashcamViewModel : ViewModel() {
         dest.absolutePath
     }
 
-    fun leavePreview() {
+    fun leavePreview(destination: String) {
         if (!state.connected) return
+        val resume = com.niasand.dashcamlite.protocol.shouldResumeAfterPreview(destination, DashcamRuntime.userStopped)
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { DashcamRuntime.leavePreview() } }
+            withContext(Dispatchers.IO) { runCatching { DashcamRuntime.leavePreview(resume) } }
             val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
             state = state.copy(
                 liveUrl = "",
-                recording = recording ?: (!DashcamRuntime.userStopped && state.connected),
+                recording = recording ?: (resume && state.connected),
             )
+        }
+    }
+
+    fun resumeAfterFiles() {
+        if (!state.connected) return
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { DashcamRuntime.resumeAfterFiles() } }
+            val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
+            state = state.copy(recording = recording ?: (!DashcamRuntime.userStopped && state.connected))
         }
     }
 
