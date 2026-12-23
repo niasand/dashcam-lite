@@ -105,6 +105,19 @@ class NovatekParseTest {
     }
 
     @Test
+    fun liveViewFailsWhenFirmwareKeepsRejectingStart() {
+        val http = RecordingTransport { url ->
+            if (url.contains("cmd=2015") && url.contains("par=1")) {
+                "<Function><Cmd>2015</Cmd><Status>-13</Status></Function>"
+            } else {
+                RecordingTransport.defaultOk(url)
+            }
+        }
+        val error = runCatching { NovatekClient("192.168.1.254", http).openLiveView() }.exceptionOrNull()
+        assertTrue(error!!.message!!.contains("状态 -13"))
+    }
+
+    @Test
     fun liveFormatValueSelectsRtspOrMjpeg() {
         assertEquals(
             LiveFormat.MJPEG,

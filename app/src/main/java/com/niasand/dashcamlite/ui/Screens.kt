@@ -91,7 +91,7 @@ fun DashcamLiteApp(model: DashcamViewModel) {
                                     model.loadFiles(state.kind, fromPreview = true)
                                 } else {
                                     if (previous == Tab.Preview && item != Tab.Preview) model.leavePreview(item.label)
-                                    if (previous == Tab.Files && item == Tab.Connect) model.resumeAfterFiles()
+                                    if (previous == Tab.Files && item != Tab.Files && item != Tab.Preview) model.resumeAfterFiles()
                                     if (item == Tab.Files) model.loadFiles(state.kind)
                                 }
                                 if (item == Tab.Preview) model.openPreview()
@@ -192,12 +192,12 @@ private fun PreviewScreen(state: UiState, model: DashcamViewModel, padding: Padd
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = model::toggleRecord, enabled = state.connected) {
+            Button(onClick = model::toggleRecord, enabled = state.connected && state.liveUrl.isBlank()) {
                 Text(if (state.recording) "停止录像" else "开始录像")
             }
             OutlinedButton(onClick = model::openPreview, enabled = state.connected) { Text("重试画面") }
         }
-        Text("画面走记录仪热点本身，不经过手机的移动网络。离开本页会恢复录像。", color = Color(0xFF9BB4C8))
+        Text("画面走记录仪热点本身，不经过手机的移动网络。直播期间暂停录像，离开本页后恢复。", color = Color(0xFF9BB4C8))
     }
 }
 
@@ -224,7 +224,7 @@ private fun FilesScreen(state: UiState, model: DashcamViewModel, padding: Paddin
             ) { Text("列表") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = model::downloadSelected, enabled = state.selected.isNotEmpty()) { Text("下载") }
+            Button(onClick = model::downloadSelected, enabled = state.selected.isNotEmpty() && !state.busy) { Text("下载") }
             OutlinedButton(onClick = model::deleteSelected, enabled = state.selected.isNotEmpty()) { Text("删除") }
             if (state.busy) OutlinedButton(onClick = model::cancelTransfer) { Text("取消") }
         }
@@ -365,7 +365,7 @@ private fun FilePreviewDialog(
     }
     AlertDialog(
         onDismissRequest = {
-            model.cancelTransfer()
+            model.cancelPreview()
             onDismiss()
         },
         title = { Text(file.name) },
@@ -391,13 +391,13 @@ private fun FilePreviewDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                model.cancelTransfer()
+                model.cancelPreview()
                 onDismiss()
             }) { Text("关闭") }
         },
         dismissButton = {
             TextButton(onClick = {
-                model.cancelTransfer()
+                model.cancelPreview()
                 onDismiss()
             }) { Text("取消读取") }
         },

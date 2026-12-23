@@ -152,8 +152,11 @@ class HisiliconClient(override val host: String, private val http: HttpTransport
     }
 
     override fun probe(): Boolean = runCatching {
-        get("getdeviceattr.cgi").contains("Status", ignoreCase = true) ||
-            get("getdeviceattr.cgi").isNotBlank()
+        val body = get("getdeviceattr.cgi")
+        if (looksLikeHtml(body)) return@runCatching false
+        body.contains("Status", ignoreCase = true) ||
+            XmlSnips.first(body, "softversion") != null ||
+            XmlSnips.first(body, "firmware") != null
     }.getOrDefault(false)
 
     override fun handshake(): DeviceInfo {

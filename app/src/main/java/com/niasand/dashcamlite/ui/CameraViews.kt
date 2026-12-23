@@ -180,9 +180,13 @@ private fun StreamPicture(
                 val deadline = System.currentTimeMillis() + 8_000
                 var warned = false
                 while (isActive) {
-                    if (!warned && !sawFrame.get() && System.currentTimeMillis() >= deadline) {
-                        warned = true
-                        DashcamLog.w("live", "本地预览超过 8 秒仍在缓冲，还没有首帧 $url")
+                    if (!sawFrame.get() && System.currentTimeMillis() >= deadline) {
+                        if (!warned) {
+                            warned = true
+                            DashcamLog.w("live", "本地预览超过 8 秒仍在缓冲，还没有首帧 $url")
+                            report("本地预览超时没有画面 $url")
+                        }
+                        break
                     }
                     kotlinx.coroutines.delay(400)
                 }

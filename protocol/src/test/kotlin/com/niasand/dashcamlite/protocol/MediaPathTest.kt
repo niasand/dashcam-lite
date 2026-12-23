@@ -277,9 +277,9 @@ class MediaPathTest {
                 dest,
             )
         }.exceptionOrNull()
-        assertEquals(2, http.hits.size)
+        assertEquals(1, http.hits.size)
         assertTrue(isTimeout(error!!))
-        assertTrue(shouldRetryDownload(error))
+        assertFalse(shouldRetryDownload(error))
         val unbound = explainDownloadFailure("novatek", "192.168.1.254", "a.MOV", error, wifiBound = false)
         assertTrue(unbound.contains("超时"))
         assertTrue(unbound.contains("未绑定记录仪 Wi-Fi"))

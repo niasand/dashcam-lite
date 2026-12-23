@@ -110,7 +110,13 @@ class WifiBinder(context: Context) {
             }
         }
         callback = created
+        val epoch = ++bindEpoch
         connectivity.requestNetwork(request, created)
+        main.postDelayed({
+            if (epoch != bindEpoch || DashcamLink.current() != null) return@postDelayed
+            DashcamLog.w("wifi", "加入热点 $ssid 超时")
+            main.post { onLost("系统未加入热点 $ssid") }
+        }, 20000)
     }
 
     fun hold() {
@@ -125,8 +131,8 @@ class WifiBinder(context: Context) {
             DashcamLog.i("wifi", "reclaim 沿用 $current bind=$ok")
             return ok
         }
-        if (current != null && current != except && !usable(current)) {
-            DashcamLog.w("wifi", "reclaim 跳过失效网络 $current gateway=${gateway(current)} local=${localIps(current)}")
+        if (current != null && current != except && (!usable(current) || !stillMatches(current))) {
+            DashcamLog.w("wifi", "reclaim 跳过非记录仪网络 $current gateway=${gateway(current)} local=${localIps(current)}")
             DashcamLink.set(null)
             connectivity.bindProcessToNetwork(null)
         }
@@ -205,9 +211,7 @@ class WifiBinder(context: Context) {
 
     private fun pickNetwork(except: Network?): Network? {
         val wifi = connectivity.allNetworks.filter { it != except && isWifi(it) && usable(it) }
-        val byHost = wifi.firstOrNull { stillMatches(it) }
-        if (byHost != null) return byHost
-        return wifi.firstOrNull { !isValidated(it) }
+        return wifi.firstOrNull { stillMatches(it) }
     }
 
     private fun usable(network: Network): Boolean =
