@@ -120,9 +120,13 @@ class DashcamViewModel : ViewModel() {
     fun connect(useSpecifier: Boolean) {
         state = state.copy(busy = true, status = "正在绑定记录仪网络…")
         val ready: (String?) -> Unit = { gateway ->
-            val (boundGateway, own) = wifi.boundEndpoint()
-            val host = CameraHost.pick(boundGateway ?: gateway, own, state.host)
-            handshake(host)
+            if (!DashcamLink.bound()) {
+                state = state.copy(busy = false, connected = false, status = "没有绑到记录仪 Wi-Fi。请确认手机连的是记录仪热点。")
+            } else {
+                val (boundGateway, own) = wifi.boundEndpoint()
+                val host = CameraHost.pick(boundGateway ?: gateway, own, state.host)
+                handshake(host)
+            }
         }
         val lost: (String) -> Unit = { message ->
             state = state.copy(busy = false, connected = false, status = message)
@@ -242,7 +246,7 @@ class DashcamViewModel : ViewModel() {
                         val partial = java.io.File(cache, "${file.name.hashCode()}.part")
                         DashcamRuntime.withQuietLink {
                             DashcamRuntime.fetchToFile(file, partial) { done, total ->
-                                val progress = if (total <= 0) 0f else done.toFloat() / total.coerceAtLeast(done)
+                                val progress = com.niasand.dashcamlite.protocol.downloadProgress(done, total, file.size)
                                 scope.launch(Dispatchers.Main) {
                                     rows[index] = rows[index].copy(progress = progress)
                                     state = state.copy(downloads = rows.toList())
@@ -428,6 +432,7 @@ class DashcamViewModel : ViewModel() {
             state = state.copy(previewError = "还没有连接记录仪，实时画面无法打开。")
             return
         }
+        liveRestarted = false
         state = state.copy(status = "正在让记录仪打开直播…", previewError = null, liveUrl = "")
         scope.launch {
             val prepared = withContext(Dispatchers.IO) {
@@ -465,8 +470,23 @@ class DashcamViewModel : ViewModel() {
         }
     }
 
+    private var liveRestarted = false
+
     fun previewFailed(message: String) {
         val current = state.liveAttempts.getOrNull(state.liveIndex)?.url ?: state.liveUrl
+        if (!liveRestarted && (message.contains("PLAY 404") || message.contains("404"))) {
+            liveRestarted = true
+            com.niasand.dashcamlite.protocol.DashcamLog.w("live", "PLAY 404，重新打开直播后再试 $current")
+            scope.launch {
+                withContext(Dispatchers.IO) { runCatching { DashcamRuntime.restartLiveView() } }
+                state = state.copy(
+                    liveGeneration = state.liveGeneration + 1,
+                    previewError = null,
+                    status = "记录仪拒绝了播放，正在重新打开直播",
+                )
+            }
+            return
+        }
         val next = state.liveIndex + 1
         val attempt = state.liveAttempts.getOrNull(next)
         com.niasand.dashcamlite.protocol.DashcamLog.w(
@@ -509,8 +529,8 @@ class DashcamViewModel : ViewModel() {
         if (!complete) {
             DashcamRuntime.withQuietLink {
                 DashcamRuntime.fetchToFile(file, dest) { done, total ->
-                    val progress = if (total > 0) done.toFloat() / total else 0f
-                    scope.launch(Dispatchers.Main) { onProgress(progress.coerceIn(0f, 1f)) }
+                    val progress = com.niasand.dashcamlite.protocol.downloadProgress(done, total, file.size)
+                    scope.launch(Dispatchers.Main) { onProgress(progress) }
                 }
             }
         }

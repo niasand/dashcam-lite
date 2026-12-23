@@ -84,6 +84,27 @@ class NovatekParseTest {
     }
 
     @Test
+    fun liveViewRetriesAfterFirmwareRejectsStart() {
+        var starts = 0
+        val http = RecordingTransport { url ->
+            if (url.contains("cmd=2015") && url.contains("par=1")) {
+                starts++
+                if (starts == 1) {
+                    "<Function><Cmd>2015</Cmd><Status>-13</Status></Function>"
+                } else {
+                    "<Function><Cmd>2015</Cmd><Status>0</Status></Function>"
+                }
+            } else {
+                RecordingTransport.defaultOk(url)
+            }
+        }
+        NovatekClient("192.168.1.254", http).openLiveView()
+        assertEquals(2, starts)
+        assertTrue(http.urls.any { it.contains("cmd=2001&par=0") })
+        assertTrue(http.urls.none { it.contains("cmd=2001&par=1") })
+    }
+
+    @Test
     fun liveFormatValueSelectsRtspOrMjpeg() {
         assertEquals(
             LiveFormat.MJPEG,

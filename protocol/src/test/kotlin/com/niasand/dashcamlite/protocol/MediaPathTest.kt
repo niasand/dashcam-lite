@@ -118,6 +118,7 @@ class MediaPathTest {
         )
         assertEquals("http://192.168.1.254/DCIM/MOVIE/a.MOV", novatek.first())
         assertTrue(novatek.any { it.endsWith("/CARDV/MOVIE/a.MOV") })
+        assertTrue(novatek.any { it.endsWith("/CARDV/Movie/a.MOV") })
         val mstar = DownloadUrls.candidates("mstar", "192.72.1.1", "/SD/Normal/F/a.MOV", "a.MOV")
         assertEquals("http://192.72.1.1/SD/Normal/F/a.MOV", mstar.first())
         val jieli = DownloadUrls.candidates("jieli", "192.168.1.1", "mnt/sd/a.MOV", "a.MOV")

@@ -97,13 +97,9 @@ object DashcamRuntime {
     fun openLive(): List<LiveAttempt> = withCamera {
         val current = requireClient()
         current.openLiveView()
-        if (allowAutoResume(userStopped)) {
-            DashcamLog.i("live", "用户没有手动停录，按 3001 再 2001 恢复录像")
-            runCatching { current.resumeRecording() }
-                .onFailure { DashcamLog.e("live", "恢复录像失败", it) }
-        } else {
-            DashcamLog.i("live", "用户已手动停录，预览时不自动开录")
-        }
+        // 预览期间不发 2001。这台固件一开始录像，RTSP PLAY 就回 404，解码器起来了也没有画面。
+        // 离开预览、退后台或断开时再恢复录像。
+        DashcamLog.i("live", "预览期间保持直播，离开预览后再恢复录像 userStopped=$userStopped")
         inPlayback = false
         val formatResult = runCatching { current.liveFormat() }
         val format = formatResult.getOrNull()
@@ -210,6 +206,13 @@ object DashcamRuntime {
     } catch (error: Exception) {
         DashcamLog.w("live", "554 探测失败 $host ${error.javaClass.simpleName}: ${error.message}")
         false
+    }
+
+    fun restartLiveView() {
+        withCamera {
+            DashcamLog.i("live", "RTSP 播放被拒绝，重新打开直播")
+            requireClient().openLiveView()
+        }
     }
 
     fun enterFiles() {

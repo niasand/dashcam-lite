@@ -22,7 +22,7 @@ object DashcamLink {
         private set
 
     private val commands = OkHttpTransport { client(readSeconds = 12, callSeconds = 18) }
-    private val files = OkHttpTransport { client(readSeconds = 20, callSeconds = 0) }
+    private val files = OkHttpTransport { client(readSeconds = 60, callSeconds = 0) }
 
     fun set(network: Network?) {
         bound.set(network)

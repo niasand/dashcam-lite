@@ -26,6 +26,7 @@ class WifiBinder(context: Context) {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var targetHost: String = ""
     private var targetSsid: String = ""
+    private var bindEpoch = 0
 
     fun rememberTarget(host: String, ssid: String) {
         targetHost = host.trim()
@@ -56,14 +57,21 @@ class WifiBinder(context: Context) {
             }
         }
         callback = created
+        val epoch = ++bindEpoch
         DashcamLog.i("wifi", "requestNetwork 开始，不要求 INTERNET 能力，目标 $targetHost $targetSsid")
         connectivity.requestNetwork(request, created)
         main.postDelayed({
+            if (epoch != bindEpoch) return@postDelayed
             if (DashcamLink.current() == null) {
                 DashcamLog.w("wifi", "回调尚未到达，改为按网关和网段匹配现有 Wi-Fi")
                 bindMatching(onReady)
             }
         }, 1500)
+        main.postDelayed({
+            if (epoch != bindEpoch || DashcamLink.current() != null) return@postDelayed
+            DashcamLog.w("wifi", "等待记录仪 Wi-Fi 超时")
+            if (!bindMatching(onReady)) main.post { onLost("没有绑到记录仪 Wi-Fi") }
+        }, 20000)
     }
 
     fun requestSsid(ssid: String, password: String, onReady: (String?) -> Unit, onLost: (String) -> Unit) {
@@ -159,6 +167,7 @@ class WifiBinder(context: Context) {
 
     fun release(reason: String) {
         DashcamLog.i("wifi", "release $reason")
+        bindEpoch++
         callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         callback = null
         DashcamLink.set(null)
@@ -173,9 +182,8 @@ class WifiBinder(context: Context) {
             .build()
 
     private fun accept(network: Network, onReady: (String?) -> Unit) {
-        if (!usable(network)) {
-            DashcamLog.w("wifi", "拒绝绑定失效网络 $network gateway=${gateway(network)} local=${localIps(network)}")
-            main.post { onReady(null) }
+        if (!usable(network) || (targetHost.isNotBlank() && !stillMatches(network))) {
+            DashcamLog.w("wifi", "拒绝绑定非记录仪网络 $network gateway=${gateway(network)} local=${localIps(network)} 目标=$targetHost")
             return
         }
         DashcamLink.set(network)
@@ -192,7 +200,7 @@ class WifiBinder(context: Context) {
     private fun bindMatching(onReady: (String?) -> Unit): Boolean {
         val picked = pickNetwork(null) ?: return false
         accept(picked, onReady)
-        return true
+        return DashcamLink.current() != null
     }
 
     private fun pickNetwork(except: Network?): Network? {

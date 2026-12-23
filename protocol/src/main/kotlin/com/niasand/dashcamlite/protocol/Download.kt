@@ -81,7 +81,7 @@ class FileDownloader(private val http: HttpTransport) {
                 return url
             } catch (error: Throwable) {
                 last = error
-                DashcamLog.e("download", "候选失败 $url", error, System.currentTimeMillis() - attemptAt)
+                DashcamLog.e("download", "候选失败 $url bytes=${dest.length()}", error, System.currentTimeMillis() - attemptAt)
                 if (!shouldRetryDownload(error)) break
                 if (System.currentTimeMillis() - started > DOWNLOAD_FALLBACK_BUDGET_MS) {
                     DashcamLog.w("download", "备用地址预算用完，停止继续尝试")

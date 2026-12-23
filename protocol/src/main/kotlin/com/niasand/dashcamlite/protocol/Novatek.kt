@@ -139,9 +139,22 @@ class NovatekClient(
 
     override fun openLiveView() {
         // 先离开回放，再打开直播推流。2015 是联咏 MOVIE_LIVEVIEW_START。
-        // 这里不发 2001：有的固件一开始录像就把编码器从直播口挪走，画面就是黑的。
+        // 这里不发 2001：有的固件一开始录像就把编码器从直播口挪走，RTSP 的 PLAY 会回 404。
         get(CMD_MODE, par = MODE_MOVIE)
-        runCatching { get(CMD_LIVEVIEW, par = "1") }
+        var xml = get(CMD_LIVEVIEW, par = "1")
+        var status = commandStatus(xml)
+        if (status != null && status != 0) {
+            DashcamLog.w("novatek", "打开直播返回状态 $status，先停录再重试")
+            runCatching { get(CMD_RECORD, par = "0") }
+            get(CMD_MODE, par = MODE_MOVIE)
+            xml = get(CMD_LIVEVIEW, par = "1")
+            status = commandStatus(xml)
+        }
+        if (status != null && status != 0) {
+            DashcamLog.w("novatek", "直播仍未打开，状态 $status")
+        } else {
+            DashcamLog.i("novatek", "直播已打开")
+        }
     }
 
     private var lastLiveLink: String? = null

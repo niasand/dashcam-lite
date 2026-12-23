@@ -38,6 +38,7 @@ import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.JpegFrames
 import com.niasand.dashcamlite.protocol.LiveCatalog
+import com.niasand.dashcamlite.protocol.playbackFailureMessage
 import com.niasand.dashcamlite.session.DashcamRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -97,7 +98,7 @@ private fun StreamPicture(
                 DashcamLog.e("live", "播放错误 ${error.errorCodeName} $url 已出首帧=${sawFrame.get()}", error)
                 if (!alive.get() || !isActive) return
                 reported.set(true)
-                onError(error.errorCodeName + " " + (error.message ?: "播放器错误") + " " + url)
+                onError(playbackFailureMessage(error.errorCodeName, error, url))
             }
 
             override fun onRenderedFirstFrame() {

@@ -31,6 +31,7 @@ object DownloadUrls {
         val primary = httpFileUrl(host, remotePath.ifBlank { fileName })
         val extras = when (vendor) {
             "novatek", "ark" -> listOf(
+                "http://$host/CARDV/Movie/$fileName",
                 "http://$host/DCIM/MOVIE/$fileName",
                 "http://$host/DCIM/PHOTO/$fileName",
                 "http://$host/CARDV/MOVIE/$fileName",
@@ -67,6 +68,11 @@ object DownloadUrls {
 }
 
 /** 记录仪用 XML/JSON 拒绝下载时，正文很短且不是媒体。 */
+fun looksLikeHtml(text: String): Boolean {
+    val trimmed = text.trimStart()
+    return trimmed.startsWith("<!DOCTYPE", true) || trimmed.startsWith("<html", true)
+}
+
 fun looksLikeCameraErrorBody(head: ByteArray, totalLength: Long): Boolean {
     if (totalLength <= 0L) return true
     if (totalLength > 256 * 1024) return false
@@ -258,6 +264,24 @@ fun isTimeout(error: Throwable): Boolean {
     }
 }
 
+fun downloadProgress(done: Long, reportedTotal: Long, listedSize: Long): Float {
+    val total = when {
+        reportedTotal > 0L -> reportedTotal
+        listedSize > 0L -> listedSize
+        else -> 0L
+    }
+    if (total <= 0L) return 0f
+    return (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+}
+
+fun playbackFailureMessage(errorCodeName: String, error: Throwable, url: String): String {
+    val causes = generateSequence(error) { it.cause }
+        .mapNotNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
+        .distinct()
+        .joinToString(" ")
+    return listOf(errorCodeName, causes.ifBlank { "播放器错误" }, url).joinToString(" ")
+}
+
 /**
  * 超时多半是记录仪没响应，或者请求跑到了蜂窝网络。
  * 这时再换一串地址只会把同一次超时乘上去，所以停下来把原因显示出来。
@@ -266,6 +290,8 @@ fun shouldRetryDownload(error: Throwable): Boolean {
     val text = generateSequence(error) { it.cause }.mapNotNull { it.message }.joinToString(" ")
     if (text.contains("未绑定")) return false
     if (text.contains("已取消") || text.contains("Canceled", true) || text.contains("cancelled", true)) return false
+    if (text.contains("Socket closed", true) || text.contains("Socket is closed", true)) return false
+    if (text.contains("Failed to connect", true) || text.contains("ECONNREFUSED", true)) return false
     if (text.contains("内存不足") || text.contains("存储空间不足")) return false
     return true
 }
