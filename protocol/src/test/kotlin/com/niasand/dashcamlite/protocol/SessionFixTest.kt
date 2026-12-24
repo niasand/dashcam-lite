@@ -98,6 +98,29 @@ class SessionFixTest {
     }
 
     @Test
+    fun blankTargetRejectsHomeRouterButAcceptsTypicalDashcamWifi() {
+        assertFalse(
+            dashcamWifiMatches("192.168.31.1", listOf("192.168.31.88"), "", internetValidated = true),
+        )
+        assertFalse(
+            dashcamWifiMatches("192.168.31.1", listOf("192.168.31.88"), "", internetValidated = false),
+        )
+        assertTrue(
+            dashcamWifiMatches("192.168.1.254", listOf("192.168.1.20"), "", internetValidated = false),
+        )
+        assertTrue(
+            dashcamWifiMatches(
+                "192.168.1.254",
+                listOf("192.168.1.20"),
+                "192.168.1.254",
+                internetValidated = true,
+            ),
+        )
+        assertTrue(likelyDashcamGateway("192.168.42.254"))
+        assertFalse(likelyDashcamGateway("10.0.0.1"))
+    }
+
+    @Test
     fun cancelAndLostLinkDoNotWalkTheRestOfTheDownloadUrls() {
         assertFalse(shouldRetryDownload(java.net.SocketException("Socket closed")))
         assertFalse(shouldRetryDownload(java.net.ConnectException("Failed to connect to /192.168.1.254:80")))
@@ -140,6 +163,10 @@ class SessionFixTest {
         assertFalse(HisiliconClient("192.168.31.1", hisiHtml).probe())
         val hisi = RecordingTransport { "<Function><softversion>Hi</softversion></Function>" }
         assertTrue(HisiliconClient("192.168.11.1", hisi).probe())
+        val mstarHtml = RecordingTransport { html }
+        assertFalse(MstarClient("192.168.31.1", mstarHtml).probe())
+        val mstar = RecordingTransport { "0\nrecord=Standby" }
+        assertTrue(MstarClient("192.72.1.1", mstar).probe())
     }
 
     @Test

@@ -12,8 +12,8 @@ android {
         applicationId = "com.niasand.dashcamlite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.1.12"
+        versionCode = 15
+        versionName = "1.1.13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

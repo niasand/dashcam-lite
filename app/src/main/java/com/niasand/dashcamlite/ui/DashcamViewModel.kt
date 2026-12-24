@@ -91,6 +91,8 @@ class DashcamViewModel : ViewModel() {
         DashcamRuntime.onSessionLost = { reason ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { DashcamRuntime.disconnect(sendResume = false) } }
+                wifi.release("session-lost")
+                ConnectionService.stop(app)
                 state = state.copy(connected = false, liveUrl = "", previewError = null, status = reason)
             }
         }
@@ -124,6 +126,10 @@ class DashcamViewModel : ViewModel() {
     fun updatePassword(value: String) { state = state.copy(password = value) }
 
     fun connect(useSpecifier: Boolean) {
+        if (state.host.trim().isBlank()) {
+            state = state.copy(status = "请先填写记录仪 IP（Novatek 常见为 192.168.1.254）。")
+            return
+        }
         state = state.copy(busy = true, status = "正在绑定记录仪网络…")
         val ready: (String?) -> Unit = { gateway ->
             if (!DashcamLink.bound()) {

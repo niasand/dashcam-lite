@@ -33,7 +33,10 @@ class MstarClient(override val host: String, private val http: HttpTransport) : 
 
     override fun probe(): Boolean = runCatching {
         val text = get(cgi("get", "Camera.Preview.MJPEG.status.record"))
-        text.startsWith("0") || text.contains("record=")
+        if (looksLikeHtml(text) || '<' in text) return@runCatching false
+        val body = text.trim()
+        if (body.length > 512) return@runCatching false
+        body.contains("record=") || body.startsWith("0")
     }.getOrDefault(false)
 
     override fun handshake(): DeviceInfo {

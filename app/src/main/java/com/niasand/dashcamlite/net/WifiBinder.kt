@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.niasand.dashcamlite.protocol.DashcamLog
+import com.niasand.dashcamlite.protocol.dashcamWifiMatches
 import com.niasand.dashcamlite.protocol.usableDashcamNetwork
 import java.net.Inet4Address
 
@@ -188,8 +189,8 @@ class WifiBinder(context: Context) {
             .build()
 
     private fun accept(network: Network, onReady: (String?) -> Unit) {
-        if (!usable(network) || (targetHost.isNotBlank() && !stillMatches(network))) {
-            DashcamLog.w("wifi", "拒绝绑定非记录仪网络 $network gateway=${gateway(network)} local=${localIps(network)} 目标=$targetHost")
+        if (!stillMatches(network)) {
+            DashcamLog.w("wifi", "拒绝绑定非记录仪网络 $network gateway=${gateway(network)} local=${localIps(network)} 目标=$targetHost validated=${isValidated(network)}")
             return
         }
         DashcamLink.set(network)
@@ -222,20 +223,8 @@ class WifiBinder(context: Context) {
         return link.linkAddresses.mapNotNull { (it.address as? Inet4Address)?.hostAddress }
     }
 
-    private fun stillMatches(network: Network): Boolean {
-        if (!usable(network)) return false
-        if (targetHost.isBlank()) return !isValidated(network)
-        val gw = gateway(network)
-        if (gw == targetHost) return true
-        return localIps(network).any { sameSubnet(it, targetHost) }
-    }
-
-    private fun sameSubnet(a: String, b: String): Boolean {
-        val left = a.split('.')
-        val right = b.split('.')
-        if (left.size != 4 || right.size != 4) return false
-        return left[0] == right[0] && left[1] == right[1] && left[2] == right[2]
-    }
+    private fun stillMatches(network: Network): Boolean =
+        dashcamWifiMatches(gateway(network), localIps(network), targetHost, isValidated(network))
 
     private fun logNetworks(reason: String) {
         connectivity.allNetworks.forEach { network ->
