@@ -46,6 +46,7 @@ object DashcamRuntime {
     var localIp: () -> String = { "" }
     var onSessionLost: (String) -> Unit = {}
     @Volatile var transferOwner: TransferOwner = TransferOwner.NONE
+    @Volatile var disconnecting: Boolean = false
 
     private val heartbeat = AtomicBoolean(false)
     private val pauseHeartbeat = AtomicBoolean(false)
@@ -57,9 +58,10 @@ object DashcamRuntime {
     private val notifyGate = com.niasand.dashcamlite.protocol.NotifyGate()
     private val resumed = AtomicBoolean(false)
     private val lock = Any()
+    private val connectMutex = Any()
     private val heartbeatFails = AtomicInteger(0)
 
-    fun connect(host: String): DeviceInfo {
+    fun connect(host: String): DeviceInfo = synchronized(connectMutex) {
         disconnect(sendResume = false)
         DashcamLog.beginSession()
         DashcamLog.i("session", "新会话开始")
@@ -83,7 +85,7 @@ object DashcamRuntime {
         }
         startHeartbeat()
         if (found is NovatekClient) startNotifySocket(found.host.substringBefore(':'))
-        return device
+        device
     }
 
     fun refreshFiles(kind: MediaKind): List<MediaFile> {
@@ -134,6 +136,7 @@ object DashcamRuntime {
      * 心跳拿不到锁就跳过，不再和下载并行把两边都拖到超时。
      */
     fun <T> withCamera(block: () -> T): T {
+        if (disconnecting) error("正在断开连接")
         beforeLink()
         val waitAt = System.currentTimeMillis()
         val lockedHere = !link.isHeldByCurrentThread
@@ -281,13 +284,17 @@ object DashcamRuntime {
         }
     }
 
+    /** 下载和预览前先切回放。只短时间占用命令锁。 */
+    fun preparePlaybackForTransfer() {
+        withCamera { enterPlaybackHolding() }
+    }
+
     /**
-     * 下载和文件预览前必须先关掉直播并进入回放。
-     * 失败要抛出去，不能带着录像模式去拉文件，否则会一直读到超时。
+     * 进入回放后执行 [block]。HTTP 文件流在 [block] 内不占命令锁，避免大文件堵死录像/断开/预览。
      */
-    fun <T> withQuietLink(block: () -> T): T = withCamera {
-        enterPlaybackHolding()
-        block()
+    fun <T> withQuietLink(block: () -> T): T {
+        preparePlaybackForTransfer()
+        return block()
     }
 
     fun fetchToFile(file: MediaFile, dest: java.io.File, onProgress: (Long, Long) -> Unit): String {
@@ -297,6 +304,8 @@ object DashcamRuntime {
     }
 
     fun disconnect(sendResume: Boolean) {
+        disconnecting = true
+        cancelTransfer()
         stopHeartbeat()
         closeNotify()
         val current = client
@@ -317,6 +326,7 @@ object DashcamRuntime {
         message = "未连接"
         heartbeatFails.set(0)
         transferOwner = TransferOwner.NONE
+        disconnecting = false
         DashcamLog.i("session", "会话结束")
         DashcamLog.endSession()
     }

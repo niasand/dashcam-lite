@@ -146,11 +146,15 @@ object LiveCatalog {
         val link = preferred?.trim().orEmpty()
         if (link.isBlank()) return ordered
         val head = if (link.startsWith("rtsp", true)) {
-            listOf(LiveAttempt(link, false), LiveAttempt(link, true))
+            val variants = novatekRtspPlayUrlVariants(link)
+            variants.flatMap { variant ->
+                listOf(LiveAttempt(variant, rtpOverTcp = false), LiveAttempt(variant, rtpOverTcp = true))
+            }
         } else {
-            listOf(LiveAttempt(link, false))
+            listOf(LiveAttempt(link, rtpOverTcp = false))
         }
-        val rest = ordered.filterNot { it.url.trimEnd('/') == link.trimEnd('/') }
+        val skip = head.map { it.url.trimEnd('/') }.toSet()
+        val rest = ordered.filterNot { it.url.trimEnd('/') in skip }
         return head + rest
     }
 
