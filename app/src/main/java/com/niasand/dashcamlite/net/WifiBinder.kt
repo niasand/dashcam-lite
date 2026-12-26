@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.niasand.dashcamlite.protocol.DashcamLog
+import com.niasand.dashcamlite.protocol.bindEpochAccepts
 import com.niasand.dashcamlite.protocol.dashcamWifiMatches
 import com.niasand.dashcamlite.protocol.usableDashcamNetwork
 import java.net.Inet4Address
@@ -29,6 +30,7 @@ class WifiBinder(context: Context) {
     private var targetHost: String = ""
     private var targetSsid: String = ""
     private var bindEpoch = 0
+    @Volatile private var released = true
     private val bindDelivered = AtomicBoolean(false)
 
     fun rememberTarget(host: String, ssid: String) {
@@ -39,21 +41,25 @@ class WifiBinder(context: Context) {
     fun bindExistingWifi(onReady: (String?) -> Unit, onLost: (String) -> Unit) {
         release("rebind")
         bindDelivered.set(false)
+        released = false
         logNetworks("绑定前")
         val request = wifiRequest()
+        val epoch = ++bindEpoch
         val created = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 DashcamLog.i("wifi", "requestNetwork onAvailable $network caps=${capsText(network)}")
-                accept(network, onReady)
+                accept(network, onReady, epoch)
             }
 
             override fun onUnavailable() {
                 DashcamLog.w("wifi", "requestNetwork onUnavailable")
-                if (!bindMatching(onReady)) main.post { onLost("没有可用的 Wi-Fi") }
+                if (!bindEpochAccepts(epoch, bindEpoch, released)) return
+                if (!bindMatching(onReady, epoch)) main.post { onLost("没有可用的 Wi-Fi") }
             }
 
             override fun onLost(network: Network) {
                 DashcamLog.w("wifi", "onLost $network")
+                if (!bindEpochAccepts(epoch, bindEpoch, released)) return
                 if (DashcamLink.current() != network) return
                 DashcamLink.set(null)
                 connectivity.bindProcessToNetwork(null)
@@ -61,21 +67,20 @@ class WifiBinder(context: Context) {
             }
         }
         callback = created
-        val epoch = ++bindEpoch
         DashcamLog.i("wifi", "requestNetwork 开始，不要求 INTERNET 能力，目标 $targetHost $targetSsid")
         connectivity.requestNetwork(request, created)
         main.postDelayed({
-            if (epoch != bindEpoch) return@postDelayed
+            if (!bindEpochAccepts(epoch, bindEpoch, released)) return@postDelayed
             if (DashcamLink.current() == null) {
                 DashcamLog.w("wifi", "回调尚未到达，改为按网关和网段匹配现有 Wi-Fi")
-                bindMatching(onReady)
+                bindMatching(onReady, epoch)
             }
         }, 1500)
         main.postDelayed({
-            if (epoch != bindEpoch || DashcamLink.current() != null) return@postDelayed
+            if (!bindEpochAccepts(epoch, bindEpoch, released) || DashcamLink.current() != null) return@postDelayed
             if (bindDelivered.get()) return@postDelayed
             DashcamLog.w("wifi", "等待记录仪 Wi-Fi 超时")
-            if (!bindMatching(onReady)) main.post { onLost("没有绑到记录仪 Wi-Fi") }
+            if (!bindMatching(onReady, epoch)) main.post { onLost("没有绑到记录仪 Wi-Fi") }
         }, 20000)
     }
 
@@ -86,6 +91,7 @@ class WifiBinder(context: Context) {
         }
         release("specifier")
         bindDelivered.set(false)
+        released = false
         rememberTarget(targetHost, ssid)
         val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
             if (password.isNotEmpty()) setWpa2Passphrase(password)
@@ -97,18 +103,21 @@ class WifiBinder(context: Context) {
                 .setNetworkSpecifier(spec)
                 .build()
         }
+        val epoch = ++bindEpoch
         val created = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 DashcamLog.i("wifi", "specifier onAvailable $network")
-                accept(network, onReady)
+                accept(network, onReady, epoch)
             }
 
             override fun onUnavailable() {
                 DashcamLog.w("wifi", "specifier onUnavailable")
+                if (!bindEpochAccepts(epoch, bindEpoch, released)) return
                 main.post { onLost("系统未加入热点 $ssid") }
             }
 
             override fun onLost(network: Network) {
+                if (!bindEpochAccepts(epoch, bindEpoch, released)) return
                 if (DashcamLink.current() != network) return
                 DashcamLink.set(null)
                 connectivity.bindProcessToNetwork(null)
@@ -116,10 +125,9 @@ class WifiBinder(context: Context) {
             }
         }
         callback = created
-        val epoch = ++bindEpoch
         connectivity.requestNetwork(request, created)
         main.postDelayed({
-            if (epoch != bindEpoch || DashcamLink.current() != null) return@postDelayed
+            if (!bindEpochAccepts(epoch, bindEpoch, released) || DashcamLink.current() != null) return@postDelayed
             DashcamLog.w("wifi", "加入热点 $ssid 超时")
             main.post { onLost("系统未加入热点 $ssid") }
         }, 20000)
@@ -130,6 +138,11 @@ class WifiBinder(context: Context) {
     }
 
     fun reclaim(except: Network? = null): Boolean {
+        if (!bindEpochAccepts(bindEpoch, bindEpoch, released)) {
+            DashcamLog.i("wifi", "reclaim 忽略，绑定已释放")
+            return false
+        }
+        val epoch = bindEpoch
         val current = DashcamLink.current()
         if (current != null && current != except && stillMatches(current) && usable(current)) {
             val ok = connectivity.bindProcessToNetwork(current)
@@ -146,6 +159,10 @@ class WifiBinder(context: Context) {
         if (picked == null) {
             DashcamLog.w("wifi", "reclaim 没有匹配的记录仪 Wi-Fi")
             DashcamLink.markUsable(false)
+            return false
+        }
+        if (!bindEpochAccepts(epoch, bindEpoch, released)) {
+            DashcamLog.i("wifi", "reclaim 忽略迟到结果 epoch=$epoch now=$bindEpoch")
             return false
         }
         DashcamLink.set(picked)
@@ -179,6 +196,7 @@ class WifiBinder(context: Context) {
 
     fun release(reason: String) {
         DashcamLog.i("wifi", "release $reason")
+        released = true
         bindEpoch++
         callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         callback = null
@@ -193,7 +211,11 @@ class WifiBinder(context: Context) {
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
-    private fun accept(network: Network, onReady: (String?) -> Unit) {
+    private fun accept(network: Network, onReady: (String?) -> Unit, epoch: Int) {
+        if (!bindEpochAccepts(epoch, bindEpoch, released)) {
+            DashcamLog.i("wifi", "忽略迟到的绑定回调 epoch=$epoch now=$bindEpoch released=$released")
+            return
+        }
         if (!stillMatches(network)) {
             DashcamLog.w("wifi", "拒绝绑定非记录仪网络 $network gateway=${gateway(network)} local=${localIps(network)} 目标=$targetHost validated=${isValidated(network)}")
             return
@@ -213,9 +235,10 @@ class WifiBinder(context: Context) {
         main.post { onReady(host) }
     }
 
-    private fun bindMatching(onReady: (String?) -> Unit): Boolean {
+    private fun bindMatching(onReady: (String?) -> Unit, epoch: Int): Boolean {
+        if (!bindEpochAccepts(epoch, bindEpoch, released)) return false
         val picked = pickNetwork(null) ?: return false
-        accept(picked, onReady)
+        accept(picked, onReady, epoch)
         return DashcamLink.current() != null
     }
 

@@ -10,6 +10,9 @@ import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.HisiliconClient
 import com.niasand.dashcamlite.protocol.allowAutoResume
+import com.niasand.dashcamlite.protocol.runCatchingKeepCancel
+import com.niasand.dashcamlite.protocol.shouldDeferRecordingResume
+import com.niasand.dashcamlite.protocol.shouldSkipHeartbeat
 import com.niasand.dashcamlite.protocol.LiveAttempt
 import com.niasand.dashcamlite.protocol.LiveCatalog
 import com.niasand.dashcamlite.protocol.LiveFormat
@@ -46,7 +49,11 @@ object DashcamRuntime {
     var localIp: () -> String = { "" }
     var onSessionLost: (String) -> Unit = {}
     @Volatile var transferOwner: TransferOwner = TransferOwner.NONE
+    @Volatile var onlinePreviewActive: Boolean = false
     @Volatile var disconnecting: Boolean = false
+
+    fun cameraTransferBusy(): Boolean =
+        transferOwner != TransferOwner.NONE || onlinePreviewActive
 
     private val heartbeat = AtomicBoolean(false)
     private val pauseHeartbeat = AtomicBoolean(false)
@@ -219,7 +226,9 @@ object DashcamRuntime {
         }
     }
 
-    fun recordingNow(): Boolean? = runCatching { client?.recordingState() }.getOrNull()
+    fun recordingNow(): Boolean? = runCatchingKeepCancel {
+        withCamera { client?.recordingState() }
+    }.getOrNull()
 
     fun startRecording() {
         withCamera {
@@ -270,13 +279,17 @@ object DashcamRuntime {
             return
         }
         beforeLink()
-        if (!link.tryLock()) {
-            DashcamLog.w("record", "退到后台时连接正忙，等当前传输结束后再恢复录像")
+        val lockBusy = !link.tryLock()
+        if (shouldDeferRecordingResume(cameraTransferBusy(), onlinePreviewActive, lockBusy || pauseHeartbeat.get())) {
+            if (!lockBusy) link.unlock()
+            DashcamLog.w("record", "退到后台时传输或预览仍在进行，等结束后再恢复录像")
             thread(name = "dashcam-resume", isDaemon = true) {
                 beforeLink()
+                waitForCameraIdle()
+                if (disconnecting || cameraTransferBusy() || !allowAutoResume(userStopped)) return@thread
                 link.lock()
                 try {
-                    if (!allowAutoResume(userStopped)) return@thread
+                    if (disconnecting || cameraTransferBusy() || !allowAutoResume(userStopped)) return@thread
                     val current = client ?: return@thread
                     current.resumeRecording()
                     inPlayback = false
@@ -291,13 +304,24 @@ object DashcamRuntime {
             return
         }
         try {
-            if (pauseHeartbeat.get()) return
+            if (pauseHeartbeat.get() || cameraTransferBusy()) return
             val current = client ?: return
             current.resumeRecording()
             inPlayback = false
             resumed.set(true)
         } finally {
             link.unlock()
+        }
+    }
+
+    private fun waitForCameraIdle(timeoutMs: Long = 10 * 60_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!disconnecting && cameraTransferBusy() && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                return
+            }
         }
     }
 
@@ -325,34 +349,46 @@ object DashcamRuntime {
         cancelTransfer()
         stopHeartbeat()
         closeNotify()
-        val current = client
-        if (sendResume && current != null && !resumed.get() && allowAutoResume(userStopped) && DashcamLink.bound() && DashcamLink.usable) {
-            DashcamLog.i("record", "断开前恢复录像")
-            runCatching { current.resumeRecording() }
-            resumed.set(true)
-        } else if (sendResume) {
-            DashcamLog.i("record", "断开时不恢复录像 userStopped=$userStopped resumed=${resumed.get()} bound=${DashcamLink.bound()} usable=${DashcamLink.usable}")
+        waitForCameraIdle(4_000)
+        link.lock()
+        try {
+            val current = client
+            if (sendResume && current != null && !resumed.get() && allowAutoResume(userStopped) && DashcamLink.bound() && DashcamLink.usable) {
+                DashcamLog.i("record", "断开前恢复录像")
+                runCatching { current.resumeRecording() }
+                resumed.set(true)
+            } else if (sendResume) {
+                DashcamLog.i("record", "断开时不恢复录像 userStopped=$userStopped resumed=${resumed.get()} bound=${DashcamLink.bound()} usable=${DashcamLink.usable}")
+            }
+            userStopped = false
+            runCatching { current?.close() }
+            client = null
+            info = null
+            files = emptyList()
+            settings = emptyList()
+            inPlayback = false
+            message = "未连接"
+            heartbeatFails.set(0)
+            transferOwner = TransferOwner.NONE
+            onlinePreviewActive = false
+            DashcamLog.i("session", "会话结束")
+            DashcamLog.endSession()
+        } finally {
+            disconnecting = false
+            link.unlock()
         }
-        userStopped = false
-        runCatching { current?.close() }
-        client = null
-        info = null
-        files = emptyList()
-        settings = emptyList()
-        inPlayback = false
-        message = "未连接"
-        heartbeatFails.set(0)
-        transferOwner = TransferOwner.NONE
-        disconnecting = false
-        DashcamLog.i("session", "会话结束")
-        DashcamLog.endSession()
     }
 
     /** 进程被系统回收前能跑到的最安全动作：把录像打开，再停心跳。 */
     fun resumeForProcessEnd() {
+        if (cameraTransferBusy()) {
+            DashcamLog.w("record", "进程退出时仍有传输或预览，先取消再恢复录像")
+            cancelTransfer()
+            waitForCameraIdle(2_000)
+        }
         val current = client ?: return
         stopHeartbeat()
-        if (!resumed.get() && allowAutoResume(userStopped)) {
+        if (!resumed.get() && allowAutoResume(userStopped) && !cameraTransferBusy()) {
             runCatching { current.resumeRecording() }
             resumed.set(true)
         }
@@ -372,9 +408,9 @@ object DashcamRuntime {
         heartbeat.set(true)
         heartbeatThread = thread(name = "dashcam-heartbeat", isDaemon = true) {
             while (heartbeat.get()) {
-                if (!pauseHeartbeat.get() && link.tryLock()) {
+                if (!shouldSkipHeartbeat(cameraTransferBusy(), onlinePreviewActive, pauseHeartbeat.get()) && link.tryLock()) {
                     try {
-                        if (!pauseHeartbeat.get()) {
+                        if (!shouldSkipHeartbeat(cameraTransferBusy(), onlinePreviewActive, pauseHeartbeat.get())) {
                             runCatching { client?.heartbeat() }
                                 .onSuccess { heartbeatFails.set(0) }
                                 .onFailure {

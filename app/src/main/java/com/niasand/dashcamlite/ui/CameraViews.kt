@@ -38,14 +38,18 @@ import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.JpegFrames
 import com.niasand.dashcamlite.protocol.LiveCatalog
+import com.niasand.dashcamlite.protocol.isCoroutineCancellation
 import com.niasand.dashcamlite.protocol.playbackFailureMessage
+import com.niasand.dashcamlite.protocol.runCatchingKeepCancel
 import com.niasand.dashcamlite.media.DashcamRtspSocketFactory
 import com.niasand.dashcamlite.media.NovatekRtspDiagnostics
 import com.niasand.dashcamlite.session.DashcamRuntime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -221,25 +225,34 @@ private fun StreamPicture(
 @Composable
 private fun MjpegPicture(url: String, onError: (String) -> Unit, modifier: Modifier, generation: Int) {
     var frame by remember(url, generation) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val activeCall = remember(url, generation) { java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null) }
+    DisposableEffect(url, generation) {
+        onDispose {
+            activeCall.getAndSet(null)?.cancel()
+            DashcamLink.cancelActive()
+        }
+    }
     LaunchedEffect(url, generation) {
         val startedAt = System.currentTimeMillis()
         DashcamLog.i("mjpeg", "起播 $url bound=${DashcamLink.current()}")
         var frames = 0
         var decodeFail = 0
         val result = withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingKeepCancel {
                 var shown = false
                 var windowAt = System.currentTimeMillis()
                 var windowFrames = 0
                 val call = DashcamLink.client().newCall(
                     okhttp3.Request.Builder().url(url).header("Connection", "close").build(),
                 )
+                activeCall.set(call)
                 DashcamLink.track(call)
                 call.execute().use { response ->
                     DashcamLog.i("mjpeg", "HTTP ${response.code} type=${response.header("Content-Type")} $url")
                     if (response.code !in 200..299) error("HTTP ${response.code} $url")
                     val input = response.body?.byteStream() ?: error("没有画面数据 $url")
                     while (isActive) {
+                        coroutineContext.ensureActive()
                         val jpeg = JpegFrames.next(input) ?: break
                         val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                         if (bitmap == null) {
@@ -268,9 +281,13 @@ private fun MjpegPicture(url: String, onError: (String) -> Unit, modifier: Modif
             }
         }
         DashcamLog.i("mjpeg", "释放 $url 帧数=$frames 解码失败=$decodeFail")
+        val failure = result.exceptionOrNull()
+        if (failure != null && failure.isCoroutineCancellation()) {
+            return@LaunchedEffect
+        }
         if (result.isFailure && isActive) {
-            DashcamLog.e("mjpeg", "流中断 $url", result.exceptionOrNull())
-            onError(result.exceptionOrNull()?.message ?: "MJPEG 中断 $url")
+            DashcamLog.e("mjpeg", "流中断 $url", failure)
+            onError(failure?.message ?: "MJPEG 中断 $url")
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {

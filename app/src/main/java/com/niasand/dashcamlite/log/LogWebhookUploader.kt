@@ -10,7 +10,11 @@ import com.niasand.dashcamlite.BuildConfig
 import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.buildLogUploadPackage
+import com.niasand.dashcamlite.protocol.cellularUploadUnavailableMessage
+import com.niasand.dashcamlite.protocol.rethrowIfCancelled
+import com.niasand.dashcamlite.protocol.uploadMustUseCellular
 import com.niasand.dashcamlite.protocol.webhookSecretMissing
+import com.niasand.dashcamlite.protocol.webhookUrlProblem
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 sealed class LogUploadResult {
@@ -36,6 +41,7 @@ class LogWebhookUploader(private val context: Context) {
             return LogUploadResult.NeedSecret("请先填写 Webhook 密钥（仅保存在本机）。")
         }
         val url = settings.webhookUrl()
+        webhookUrlProblem(url)?.let { return LogUploadResult.Failure(it) }
         val raw = AppLogStore.fullDiagnosticUtf8()
         val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE} (sdk=${android.os.Build.VERSION.SDK_INT})"
         val pkg = buildLogUploadPackage(
@@ -45,8 +51,12 @@ class LogWebhookUploader(private val context: Context) {
             device = device,
         )
         DashcamLog.i("upload", "准备上传 logId=${pkg.logId} raw=${pkg.rawBytes} gzip=${pkg.gzipBytes} truncated=${pkg.truncated}")
-        val preferCellular = DashcamLink.bound()
+        val preferCellular = uploadMustUseCellular(DashcamLink.bound())
         val cellular = if (preferCellular) requestCellularNetwork(8_000) else null
+        if (preferCellular && cellular?.network == null) {
+            cellular?.release()
+            return LogUploadResult.Failure(cellularUploadUnavailableMessage())
+        }
         try {
             val client = buildClient(cellular?.network)
             val body = pkg.jsonBody.toRequestBody("application/json".toMediaType())
@@ -75,6 +85,9 @@ class LogWebhookUploader(private val context: Context) {
             return LogUploadResult.Failure("无法解析服务器地址：${error.message ?: "无网络"}")
         } catch (error: java.io.IOException) {
             return LogUploadResult.Failure("网络错误：${error.message ?: error.javaClass.simpleName}")
+        } catch (error: Exception) {
+            rethrowIfCancelled(error)
+            return LogUploadResult.Failure("上传失败：${error.message ?: error.javaClass.simpleName}")
         } finally {
             cellular?.release()
         }
@@ -104,22 +117,33 @@ class LogWebhookUploader(private val context: Context) {
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
-        val callback = object : ConnectivityManager.NetworkCallback() {
+        val delivered = AtomicBoolean(false)
+        lateinit var callback: ConnectivityManager.NetworkCallback
+        fun complete(lease: CellularLease?) {
+            if (!delivered.compareAndSet(false, true)) return
+            if (cont.isActive) cont.resume(lease)
+        }
+        callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 DashcamLog.i("upload", "已请求到蜂窝网络 $network")
-                if (cont.isActive) cont.resume(CellularLease(network, this))
+                complete(CellularLease(network, this))
             }
 
             override fun onUnavailable() {
-                DashcamLog.w("upload", "8 秒内没有蜂窝网，回退系统默认网络")
-                if (cont.isActive) cont.resume(CellularLease(null, this))
+                DashcamLog.w("upload", "8 秒内没有蜂窝网")
+                complete(CellularLease(null, this))
+            }
+
+            override fun onLost(network: Network) {
+                DashcamLog.w("upload", "蜂窝网络断开 $network")
+                complete(CellularLease(null, this))
             }
         }
         try {
             connectivity.requestNetwork(request, callback, timeoutMs.toInt())
         } catch (error: Exception) {
             DashcamLog.w("upload", "requestNetwork 失败 ${error.message}")
-            if (cont.isActive) cont.resume(null)
+            complete(null)
             return@suspendCancellableCoroutine
         }
         cont.invokeOnCancellation {

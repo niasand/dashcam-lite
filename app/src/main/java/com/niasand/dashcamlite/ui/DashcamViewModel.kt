@@ -13,9 +13,12 @@ import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.MediaKind
 import com.niasand.dashcamlite.protocol.ProtocolDetector
 import com.niasand.dashcamlite.net.DashcamLink
+import com.niasand.dashcamlite.protocol.canOpenFilePreview
 import com.niasand.dashcamlite.protocol.explainDownloadFailure
 import com.niasand.dashcamlite.protocol.isUserCancelledTransfer
 import com.niasand.dashcamlite.protocol.explainOperation
+import com.niasand.dashcamlite.protocol.rethrowIfCancelled
+import com.niasand.dashcamlite.protocol.runCatchingKeepCancel
 import com.niasand.dashcamlite.protocol.SettingItem
 import com.niasand.dashcamlite.service.ConnectionService
 import com.niasand.dashcamlite.session.DashcamRuntime
@@ -108,7 +111,7 @@ class DashcamViewModel : ViewModel() {
         DashcamRuntime.localIp = { wifi.localIpv4() }
         DashcamRuntime.onSessionLost = { reason ->
             scope.launch {
-                withContext(Dispatchers.IO) { runCatching { DashcamRuntime.disconnect(sendResume = false) } }
+                withContext(Dispatchers.IO) { runCatchingKeepCancel { DashcamRuntime.disconnect(sendResume = false) } }
                 wifi.release("session-lost")
                 ConnectionService.stop(app)
                 state = state.copy(connected = false, liveUrl = "", previewError = null, status = reason)
@@ -179,7 +182,7 @@ class DashcamViewModel : ViewModel() {
     private fun handshake(host: String, generation: Int) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { DashcamRuntime.connect(host) }
+                runCatchingKeepCancel { DashcamRuntime.connect(host) }
             }
             if (generation != connectGeneration.get()) return@launch
             result.onSuccess { info ->
@@ -266,7 +269,7 @@ class DashcamViewModel : ViewModel() {
         leaveFilesResumeJob?.cancel()
         leaveFilesResumeJob = scope.launch {
             withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingKeepCancel {
                     DashcamRuntime.resumeAfterFilesIf {
                         mayResumeAfterLeavingFiles(epochAtSchedule)
                     }
@@ -299,7 +302,7 @@ class DashcamViewModel : ViewModel() {
         state = state.copy(busy = true, kind = kind, liveUrl = if (fromPreview) "" else state.liveUrl)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingKeepCancel {
                     DashcamRuntime.withCamera {
                         if (fromPreview) {
                             com.niasand.dashcamlite.protocol.DashcamLog.i("live", "从预览进入文件，关闭直播并切回放，不恢复录像")
@@ -377,12 +380,15 @@ class DashcamViewModel : ViewModel() {
                             previewDir.mkdirs()
                             val ext = file.name.substringAfterLast('.', "bin").ifBlank { "bin" }
                             partial.copyTo(java.io.File(previewDir, "${file.url.hashCode()}.$ext"), overwrite = true)
+                            com.niasand.dashcamlite.protocol.PreviewCache.trim(previewDir)
                             gallery.publish(file, partial)
                         } finally {
                             DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.NONE
                         }
                         Result.success(Unit)
                     } catch (error: Throwable) {
+                        rethrowIfCancelled(error)
+                        runCatching { java.io.File(java.io.File(app.cacheDir, "downloads"), "${file.name.hashCode()}.part").delete() }
                         if (isUserCancelledTransfer(error)) {
                             com.niasand.dashcamlite.protocol.DashcamLog.i("download", "用户取消 ${file.name}")
                         } else {
@@ -430,7 +436,7 @@ class DashcamViewModel : ViewModel() {
         crumb("删除 ${chosen.size} 个文件")
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingKeepCancel {
                     DashcamRuntime.withCamera {
                         chosen.forEach { file ->
                             DashcamRuntime.client?.delete(file) ?: error("尚未连接记录仪")
@@ -452,7 +458,7 @@ class DashcamViewModel : ViewModel() {
         scope.launch {
             val start = !state.recording
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingKeepCancel {
                     if (start) DashcamRuntime.startRecording() else DashcamRuntime.stopRecording()
                 }
             }
@@ -482,7 +488,7 @@ class DashcamViewModel : ViewModel() {
         crumb("同步时间")
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { DashcamRuntime.withCamera { DashcamRuntime.client?.syncTime() ?: error("尚未连接记录仪") } }
+                runCatchingKeepCancel { DashcamRuntime.withCamera { DashcamRuntime.client?.syncTime() ?: error("尚未连接记录仪") } }
             }
             if (result.isFailure) {
                 com.niasand.dashcamlite.protocol.DashcamLog.e("settings", "校时失败", result.exceptionOrNull())
@@ -501,7 +507,7 @@ class DashcamViewModel : ViewModel() {
         crumb("格式化存储卡")
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { DashcamRuntime.withCamera { DashcamRuntime.client?.formatSd() ?: error("尚未连接记录仪") } }
+                runCatchingKeepCancel { DashcamRuntime.withCamera { DashcamRuntime.client?.formatSd() ?: error("尚未连接记录仪") } }
             }
             if (result.isFailure) {
                 com.niasand.dashcamlite.protocol.DashcamLog.e("settings", "格式化失败", result.exceptionOrNull())
@@ -520,7 +526,7 @@ class DashcamViewModel : ViewModel() {
         if (!state.connected) return
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { DashcamRuntime.withCamera { DashcamRuntime.readSettings() } }
+                runCatchingKeepCancel { DashcamRuntime.withCamera { DashcamRuntime.readSettings() } }
             }
             result.onSuccess { state = state.copy(settings = it) }
             result.onFailure {
@@ -535,7 +541,7 @@ class DashcamViewModel : ViewModel() {
         crumb("修改设置 ${item.label} -> $optionId")
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingKeepCancel {
                     DashcamRuntime.withCamera {
                         DashcamRuntime.client?.writeSetting(item, optionId) ?: error("尚未连接记录仪")
                     }
@@ -563,7 +569,7 @@ class DashcamViewModel : ViewModel() {
         state = state.copy(status = "正在让记录仪打开直播…", previewError = null, liveUrl = "")
         scope.launch {
             val prepared = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingKeepCancel {
                     wifi.hold()
                     val attempts = DashcamRuntime.openLive()
                     attempts to DashcamRuntime.recordingNow()
@@ -605,7 +611,7 @@ class DashcamViewModel : ViewModel() {
             liveRestarted = true
             com.niasand.dashcamlite.protocol.DashcamLog.w("live", "PLAY 404，重新打开直播后再试 $current")
             scope.launch {
-                withContext(Dispatchers.IO) { runCatching { DashcamRuntime.restartLiveView() } }
+                withContext(Dispatchers.IO) { runCatchingKeepCancel { DashcamRuntime.restartLiveView() } }
                 state = state.copy(
                     liveGeneration = state.liveGeneration + 1,
                     previewError = null,
@@ -637,6 +643,10 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun showFile(file: MediaFile?) {
+        if (file != null && !canOpenFilePreview(state.busy)) {
+            state = state.copy(status = "正在下载，请等当前传输结束后再预览文件。")
+            return
+        }
         if (file != null) crumb("打开文件 ${file.name} 大小=${file.size}")
         state = state.copy(openFile = file)
     }
@@ -672,6 +682,9 @@ class DashcamViewModel : ViewModel() {
                         val progress = com.niasand.dashcamlite.protocol.downloadProgress(done, total, file.size)
                         scope.launch(Dispatchers.Main) { onProgress(progress) }
                     }
+            } catch (error: Throwable) {
+                dest.delete()
+                throw error
             } finally {
                 DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.NONE
             }
@@ -687,8 +700,10 @@ class DashcamViewModel : ViewModel() {
     fun leavePreview(destination: String) {
         if (!state.connected) return
         val resume = com.niasand.dashcamlite.protocol.shouldResumeAfterPreview(destination, DashcamRuntime.userStopped)
+        DashcamLink.cancelActive()
+        DashcamRuntime.onlinePreviewActive = false
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { DashcamRuntime.leavePreview(resume) } }
+            withContext(Dispatchers.IO) { runCatchingKeepCancel { DashcamRuntime.leavePreview(resume) } }
             val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
             state = state.copy(
                 liveUrl = "",
@@ -761,28 +776,38 @@ class DashcamViewModel : ViewModel() {
             )
             return
         }
+        val urlProblem = com.niasand.dashcamlite.protocol.webhookUrlProblem(webhookSettings.webhookUrl())
+        if (urlProblem != null) {
+            state = state.copy(logUploadBusy = false, logUploadMessage = urlProblem, status = urlProblem)
+            return
+        }
         scope.launch {
             state = state.copy(logUploadBusy = true, logUploadMessage = "正在上传日志…")
-            val result = withContext(Dispatchers.IO) {
-                com.niasand.dashcamlite.log.LogWebhookUploader(app).upload(note, secretOverride)
-            }
-            when (result) {
-                is com.niasand.dashcamlite.log.LogUploadResult.Success -> state = state.copy(
-                    logUploadBusy = false,
-                    logUploadMessage = result.message,
-                    status = result.message,
-                )
-                is com.niasand.dashcamlite.log.LogUploadResult.NeedSecret -> state = state.copy(
-                    logUploadBusy = false,
-                    showWebhookSecretPrompt = true,
-                    pendingLogUploadNote = note,
-                    logUploadMessage = result.message,
-                )
-                is com.niasand.dashcamlite.log.LogUploadResult.Failure -> state = state.copy(
-                    logUploadBusy = false,
-                    logUploadMessage = result.message,
-                    status = result.message,
-                )
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    com.niasand.dashcamlite.log.LogWebhookUploader(app).upload(note, secretOverride)
+                }
+                when (result) {
+                    is com.niasand.dashcamlite.log.LogUploadResult.Success -> state = state.copy(
+                        logUploadMessage = result.message,
+                        status = result.message,
+                    )
+                    is com.niasand.dashcamlite.log.LogUploadResult.NeedSecret -> state = state.copy(
+                        showWebhookSecretPrompt = true,
+                        pendingLogUploadNote = note,
+                        logUploadMessage = result.message,
+                    )
+                    is com.niasand.dashcamlite.log.LogUploadResult.Failure -> state = state.copy(
+                        logUploadMessage = result.message,
+                        status = result.message,
+                    )
+                }
+            } catch (error: Throwable) {
+                rethrowIfCancelled(error)
+                val message = error.message ?: "上传失败"
+                state = state.copy(logUploadMessage = message, status = message)
+            } finally {
+                state = state.copy(logUploadBusy = false)
             }
         }
     }

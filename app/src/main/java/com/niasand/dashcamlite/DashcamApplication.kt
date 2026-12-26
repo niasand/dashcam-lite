@@ -26,7 +26,9 @@ class DashcamApplication : Application() {
                 AppLogStore.flush()
                 // 与原版 PlayActivity.onPause 一样：离开界面就恢复录像，连接先保持。
                 if (DashcamRuntime.client != null) {
-                    runCatching { DashcamRuntime.ensureRecording() }
+                    Thread({
+                        runCatching { DashcamRuntime.ensureRecording() }
+                    }, "dashcam-bg-resume").start()
                 }
             }
         })

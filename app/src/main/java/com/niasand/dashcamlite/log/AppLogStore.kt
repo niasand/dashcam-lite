@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.niasand.dashcamlite.BuildConfig
 import com.niasand.dashcamlite.protocol.DashcamLog
+import com.niasand.dashcamlite.protocol.LOG_UPLOAD_MAX_RAW_BYTES
 import com.niasand.dashcamlite.protocol.RotatingLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -61,7 +62,7 @@ object AppLogStore {
     }
 
     fun recentText(limit: Int = 12_000): String {
-        val text = runCatching { log.mergedText() }.getOrDefault("")
+        val text = runCatching { log.tailText(limit * 4) }.getOrDefault("")
         return if (text.length <= limit) text else text.takeLast(limit)
     }
 
@@ -70,17 +71,18 @@ object AppLogStore {
         DashcamLog.i("app", "日志已清空")
     }
 
-    fun mergedFile(): File {
+    fun mergedFile(maxBytes: Int = LOG_UPLOAD_MAX_RAW_BYTES): File {
         val out = File(app.cacheDir, "dashcam-lite-log.txt")
         val head = runCatching { snapshot?.invoke() }.getOrNull().orEmpty()
-        out.writeText(if (head.isBlank()) log.mergedText() else head + "\n\n" + log.mergedText())
+        val body = log.tailText(maxBytes)
+        out.writeText(if (head.isBlank()) body else head + "\n\n" + body)
         return out
     }
 
-    /** 完整诊断日志 UTF-8（含快照头），供上传 Webhook。 */
+    /** 诊断日志 UTF-8 尾部（含快照头），供上传 Webhook。 */
     fun fullDiagnosticUtf8(): ByteArray {
         flush()
-        return mergedFile().readBytes()
+        return mergedFile(LOG_UPLOAD_MAX_RAW_BYTES).readBytes()
     }
 
     fun share(context: Context) {

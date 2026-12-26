@@ -38,6 +38,27 @@ class NotifyGate {
 fun shouldResumeAfterPreview(destination: String, userStopped: Boolean): Boolean =
     !userStopped && destination != "文件"
 
+/** 下载、整包预览或在线拉流期间，心跳不要再打记录仪 HTTP。 */
+fun shouldSkipHeartbeat(
+    transferBusy: Boolean,
+    onlinePreview: Boolean,
+    pauseHeartbeat: Boolean,
+): Boolean = transferBusy || onlinePreview || pauseHeartbeat
+
+/** 退到后台恢复录像前，传输或在线预览还在进行就先等，不能只看命令锁。 */
+fun shouldDeferRecordingResume(
+    transferBusy: Boolean,
+    onlinePreview: Boolean,
+    lockBusy: Boolean,
+): Boolean = transferBusy || onlinePreview || lockBusy
+
+/** 下载进行中不要再打开另一路文件预览，避免两路大 HTTP 并行。 */
+fun canOpenFilePreview(downloadBusy: Boolean): Boolean = !downloadBusy
+
+/** `release()` 之后或 epoch 已前进时，丢掉迟到的绑定回调。 */
+fun bindEpochAccepts(callbackEpoch: Int, currentEpoch: Int, released: Boolean): Boolean =
+    !released && callbackEpoch == currentEpoch
+
 /** 网关为空且本机地址也不在目标网段时，这块网络已经失效，不能再绑。 */
 fun usableDashcamNetwork(gateway: String?, localIps: List<String>, targetHost: String): Boolean {
     if (!gateway.isNullOrBlank()) return true
