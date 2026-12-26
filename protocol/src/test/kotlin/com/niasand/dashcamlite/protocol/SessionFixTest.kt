@@ -58,9 +58,9 @@ class SessionFixTest {
             format = LiveFormat.RTSP,
             preferred = client.liveLink(),
         )
-        assertEquals("rtsp://192.168.1.254/xxx.mov", attempts[0].url)
+        assertEquals("rtsp://192.168.1.254/xxx.mov/", attempts[0].url)
         assertFalse(attempts[0].rtpOverTcp)
-        assertEquals("rtsp://192.168.1.254/xxx.mov", attempts[1].url)
+        assertEquals("rtsp://192.168.1.254/xxx.mov/", attempts[1].url)
         assertTrue(attempts[1].rtpOverTcp)
         assertFalse(attempts[0].url.contains("xxxx.mov"))
         assertFalse(attempts.take(2).any { it.url.contains(":8192") })

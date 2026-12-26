@@ -22,12 +22,14 @@ class ConnectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         DashcamLog.i("service", "ConnectionService onCreate")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         DashcamLog.i("service", "onStartCommand action=${intent?.action} flags=$flags startId=$startId")
         if (intent?.action == ACTION_STOP) {
+            running = false
             DashcamRuntime.disconnect(sendResume = true)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -57,6 +59,7 @@ class ConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         DashcamLog.w("service", "ConnectionService onDestroy")
         DashcamRuntime.resumeForProcessEnd()
         AppLogStore.flush()
@@ -89,6 +92,7 @@ class ConnectionService : Service() {
         private const val CHANNEL = "dashcam-link"
         private const val NOTIFICATION_ID = 42
         const val ACTION_STOP = "com.niasand.dashcamlite.STOP"
+        @Volatile var running: Boolean = false
 
         fun start(context: Context) {
             val intent = Intent(context, ConnectionService::class.java)
@@ -96,6 +100,10 @@ class ConnectionService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!running) {
+                DashcamLog.i("service", "stop 跳过，服务未在运行")
+                return
+            }
             val intent = Intent(context, ConnectionService::class.java).setAction(ACTION_STOP)
             context.startService(intent)
         }

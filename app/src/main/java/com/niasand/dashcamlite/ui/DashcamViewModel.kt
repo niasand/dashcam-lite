@@ -14,6 +14,7 @@ import com.niasand.dashcamlite.protocol.MediaKind
 import com.niasand.dashcamlite.protocol.ProtocolDetector
 import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.explainDownloadFailure
+import com.niasand.dashcamlite.protocol.isUserCancelledTransfer
 import com.niasand.dashcamlite.protocol.explainOperation
 import com.niasand.dashcamlite.protocol.SettingItem
 import com.niasand.dashcamlite.service.ConnectionService
@@ -28,6 +29,10 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class DownloadRow(val name: String, val progress: Float, val done: Boolean, val error: String?)
 
@@ -64,6 +69,11 @@ class DashcamViewModel : ViewModel() {
     private lateinit var app: Context
     private lateinit var viewModes: FileViewModeStore
     private val scopeJob = SupervisorJob()
+    private val connectGeneration = AtomicInteger(0)
+    private val disconnecting = AtomicBoolean(false)
+    private val filesTabEpoch = AtomicInteger(0)
+    private var leaveFilesResumeJob: Job? = null
+    @Volatile var currentMainTab: String = "连接"
     private val scope = CoroutineScope(
         scopeJob + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
             com.niasand.dashcamlite.protocol.DashcamLog.e("coroutine", "未捕获异常", error)
@@ -130,17 +140,23 @@ class DashcamViewModel : ViewModel() {
             state = state.copy(status = "请先填写记录仪 IP（Novatek 常见为 192.168.1.254）。")
             return
         }
+        val generation = connectGeneration.incrementAndGet()
         state = state.copy(busy = true, status = "正在绑定记录仪网络…")
-        val ready: (String?) -> Unit = { gateway ->
+        val ready: (String?) -> Unit = ready@{ gateway ->
+            if (generation != connectGeneration.get()) {
+                com.niasand.dashcamlite.protocol.DashcamLog.i("session", "忽略过期的 onReady gateway=$gateway")
+                return@ready
+            }
             if (!DashcamLink.bound()) {
                 state = state.copy(busy = false, connected = false, status = "没有绑到记录仪 Wi-Fi。请确认手机连的是记录仪热点。")
             } else {
                 val (boundGateway, own) = wifi.boundEndpoint()
                 val host = CameraHost.pick(boundGateway ?: gateway, own, state.host)
-                handshake(host)
+                handshake(host, generation)
             }
         }
-        val lost: (String) -> Unit = { message ->
+        val lost: (String) -> Unit = lost@{ message ->
+            if (generation != connectGeneration.get()) return@lost
             state = state.copy(busy = false, connected = false, status = message)
         }
         wifi.rememberTarget(state.host, state.ssid)
@@ -152,11 +168,12 @@ class DashcamViewModel : ViewModel() {
         }
     }
 
-    private fun handshake(host: String) {
+    private fun handshake(host: String, generation: Int) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DashcamRuntime.connect(host) }
             }
+            if (generation != connectGeneration.get()) return@launch
             result.onSuccess { info ->
                 ConnectionService.start(app)
                 state = state.copy(
@@ -183,20 +200,90 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun disconnect() {
+        if (!disconnecting.compareAndSet(false, true)) {
+            com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "忽略重复的断开请求")
+            return
+        }
+        connectGeneration.incrementAndGet()
         crumb("断开连接")
         scope.launch {
-            withContext(Dispatchers.IO) {
-                wifi.hold()
-                DashcamRuntime.disconnect(sendResume = true)
+            try {
+                DashcamRuntime.cancelTransfer()
+                withContext(Dispatchers.IO) {
+                    wifi.hold()
+                    DashcamRuntime.disconnect(sendResume = true)
+                }
+                wifi.release("user")
+                ConnectionService.stop(app)
+                state = UiState(
+                    host = state.host,
+                    ssid = state.ssid,
+                    password = state.password,
+                    status = "已断开，并已请求记录仪恢复录像。",
+                )
+            } finally {
+                disconnecting.set(false)
             }
-            wifi.release("user")
-            ConnectionService.stop(app)
-            state = UiState(host = state.host, ssid = state.ssid, password = state.password, status = "已断开，并已请求记录仪恢复录像。")
         }
+    }
+
+    fun onMainTabSelected(previousLabel: String, tabLabel: String, fromPreview: Boolean = false) {
+        currentMainTab = tabLabel
+        com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "切页 $previousLabel -> $tabLabel")
+        when {
+            tabLabel == "文件" -> enterFilesTab(fromPreview)
+            previousLabel == "文件" && tabLabel != "文件" && tabLabel != "预览" -> leaveFilesTab(tabLabel)
+            previousLabel == "预览" && tabLabel != "预览" -> leavePreview(tabLabel)
+        }
+        if (tabLabel == "预览") openPreview()
+        if (tabLabel == "设置") loadSettings()
+    }
+
+    private fun enterFilesTab(fromPreview: Boolean = false) {
+        filesTabEpoch.incrementAndGet()
+        leaveFilesResumeJob?.cancel()
+        leaveFilesResumeJob = null
+        ThumbLoader.cancelRemoteLoads()
+        loadFiles(state.kind, fromPreview = fromPreview)
+    }
+
+    private fun leaveFilesTab(destination: String) {
+        currentMainTab = destination
+        scheduleResumeAfterFiles()
+    }
+
+    private fun scheduleResumeAfterFiles() {
+        if (!state.connected) return
+        val epochAtSchedule = filesTabEpoch.get()
+        leaveFilesResumeJob?.cancel()
+        leaveFilesResumeJob = scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    DashcamRuntime.resumeAfterFilesIf {
+                        mayResumeAfterLeavingFiles(epochAtSchedule)
+                    }
+                }
+            }
+            if (!isActive) return@launch
+            val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
+            state = state.copy(
+                recording = recording ?: (mayResumeAfterLeavingFiles(epochAtSchedule) && state.connected),
+            )
+        }
+    }
+
+    private fun mayResumeAfterLeavingFiles(epochAtSchedule: Int): Boolean {
+        if (filesTabEpoch.get() != epochAtSchedule) return false
+        if (currentMainTab == "文件") return false
+        if (DashcamRuntime.transferOwner != com.niasand.dashcamlite.session.TransferOwner.NONE) return false
+        if (state.busy) return false
+        if (DashcamRuntime.disconnecting) return false
+        return true
     }
 
     fun loadFiles(kind: MediaKind, fromPreview: Boolean = false) {
         crumb("读取文件列表 $kind")
+        ThumbLoader.cancelRemoteLoads()
         if (!state.connected) {
             state = state.copy(kind = kind, files = emptyList(), status = "未连接，文件列表为空。")
             return
@@ -247,6 +334,7 @@ class DashcamViewModel : ViewModel() {
     fun downloadSelected() {
         val chosen = state.files.filter { it.url in state.selected }
         if (chosen.isEmpty()) return
+        ThumbLoader.cancelRemoteLoads()
         crumb("开始下载 ${chosen.size} 个文件")
         scope.launch {
             val rows = chosen.map { DownloadRow(it.name, 0f, false, null) }.toMutableList()
@@ -259,62 +347,71 @@ class DashcamViewModel : ViewModel() {
                         DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.DOWNLOAD
                         try {
                             var lastUi = 0L
-                            DashcamRuntime.withQuietLink {
-                                DashcamRuntime.fetchToFile(file, partial) { done, total ->
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastUi < 200 && (total <= 0L || done < total)) return@fetchToFile
-                                    lastUi = now
-                                    val progress = com.niasand.dashcamlite.protocol.downloadProgress(done, total, file.size)
-                                    scope.launch(Dispatchers.Main) {
-                                        rows[index] = rows[index].copy(progress = progress)
-                                        state = state.copy(downloads = rows.toList())
-                                    }
+                            DashcamRuntime.preparePlaybackForTransfer()
+                            DashcamRuntime.fetchToFile(file, partial) { done, total ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastUi < 200 && (total <= 0L || done < total)) return@fetchToFile
+                                lastUi = now
+                                val progress = com.niasand.dashcamlite.protocol.downloadProgress(done, total, file.size)
+                                scope.launch(Dispatchers.Main) {
+                                    rows[index] = rows[index].copy(progress = progress)
+                                    state = state.copy(downloads = rows.toList())
                                 }
-                                if (!com.niasand.dashcamlite.protocol.downloadComplete(partial.length(), -1L, file.size)) {
-                                    error("下载不完整 ${file.name} 实际=${partial.length()} 列表=${file.size}")
-                                }
-                                com.niasand.dashcamlite.protocol.DashcamLog.i(
-                                    "download",
-                                    "字节数核对 ${file.name} 实际=${partial.length()} 列表=${file.size}",
-                                )
-                                val previewDir = java.io.File(app.cacheDir, "preview")
-                                previewDir.mkdirs()
-                                val ext = file.name.substringAfterLast('.', "bin").ifBlank { "bin" }
-                                partial.copyTo(java.io.File(previewDir, "${file.url.hashCode()}.$ext"), overwrite = true)
-                                gallery.publish(file, partial)
                             }
+                            if (!com.niasand.dashcamlite.protocol.downloadComplete(partial.length(), -1L, file.size)) {
+                                error("下载不完整 ${file.name} 实际=${partial.length()} 列表=${file.size}")
+                            }
+                            com.niasand.dashcamlite.protocol.DashcamLog.i(
+                                "download",
+                                "字节数核对 ${file.name} 实际=${partial.length()} 列表=${file.size}",
+                            )
+                            val previewDir = java.io.File(app.cacheDir, "preview")
+                            previewDir.mkdirs()
+                            val ext = file.name.substringAfterLast('.', "bin").ifBlank { "bin" }
+                            partial.copyTo(java.io.File(previewDir, "${file.url.hashCode()}.$ext"), overwrite = true)
+                            gallery.publish(file, partial)
                         } finally {
                             DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.NONE
                         }
                         Result.success(Unit)
                     } catch (error: Throwable) {
-                        com.niasand.dashcamlite.protocol.DashcamLog.e("download", "下载失败 ${file.name}", error)
-                        com.niasand.dashcamlite.protocol.DashcamLog.flush()
+                        if (isUserCancelledTransfer(error)) {
+                            com.niasand.dashcamlite.protocol.DashcamLog.i("download", "用户取消 ${file.name}")
+                        } else {
+                            com.niasand.dashcamlite.protocol.DashcamLog.e("download", "下载失败 ${file.name}", error)
+                            com.niasand.dashcamlite.protocol.DashcamLog.flush()
+                        }
                         Result.failure(error)
                     }
                 }
                 rows[index] = if (result.isSuccess) {
                     rows[index].copy(progress = 1f, done = true, error = null)
                 } else {
-                    rows[index].copy(
-                        error = explainDownloadFailure(
-                            state.vendor.ifBlank { "未知" },
-                            state.host,
-                            file.name,
-                            result.exceptionOrNull() ?: IllegalStateException("未知错误"),
-                            DashcamLink.bound(),
-                        ),
-                    )
+                    val err = result.exceptionOrNull()
+                    if (err != null && isUserCancelledTransfer(err)) {
+                        rows[index].copy(progress = rows[index].progress, done = false, error = null)
+                    } else {
+                        rows[index].copy(
+                            error = explainDownloadFailure(
+                                state.vendor.ifBlank { "未知" },
+                                state.host,
+                                file.name,
+                                err ?: IllegalStateException("未知错误"),
+                                DashcamLink.bound(),
+                            ),
+                        )
+                    }
                 }
                 state = state.copy(downloads = rows.toList())
             }
             val failed = rows.count { it.error != null }
+            val cancelled = rows.any { !it.done && it.error == null && it.progress > 0f && it.progress < 1f }
             state = state.copy(
                 busy = false,
-                status = if (failed == 0) {
-                    "下载结束。视频在相册 Movies/DashcamLite，照片在 Pictures/DashcamLite。"
-                } else {
-                    "有 $failed 个文件没下下来，原因写在文件名下面。"
+                status = when {
+                    failed > 0 -> "有 $failed 个文件没下下来，原因写在文件名下面。"
+                    cancelled -> "已取消当前传输。"
+                    else -> "下载结束。视频在相册 Movies/DashcamLite，照片在 Pictures/DashcamLite。"
                 },
             )
         }
@@ -448,6 +545,7 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun openPreview() {
+        ThumbLoader.cancelRemoteLoads()
         crumb("打开或重试实时画面")
         if (!state.connected) {
             state = state.copy(previewError = "还没有连接记录仪，实时画面无法打开。")
@@ -535,10 +633,16 @@ class DashcamViewModel : ViewModel() {
         state = state.copy(openFile = file)
     }
 
-    /**
-     * 先把文件完整拉到本地再预览。记录仪文件的 moov 在末尾，在线播放会发 Range，
-     * 固件返回 416 或一直不响应，看起来就是无法预览。
-     */
+    /** 联咏录像优先 HTTP 边下边播；整包下载作为后备。 */
+    fun previewStreamUrl(file: MediaFile): String? {
+        if (state.vendor !in setOf("novatek", "ark")) return null
+        val name = file.name
+        if (!name.endsWith(".ts", true) && !name.endsWith(".mov", true) && !name.endsWith(".mp4", true)) {
+            return null
+        }
+        return file.url
+    }
+
     suspend fun stageForPreview(file: MediaFile, onProgress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
         val ext = file.name.substringAfterLast('.', "bin").ifBlank { "bin" }
         val dir = File(app.cacheDir, "preview")
@@ -548,18 +652,18 @@ class DashcamViewModel : ViewModel() {
         com.niasand.dashcamlite.protocol.DashcamLog.i("preview", "开始准备 ${file.name} 列表大小=${file.size}")
         val complete = dest.exists() && file.size > 0 && dest.length() == file.size
         if (!complete) {
+            ThumbLoader.cancelRemoteLoads()
             DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.PREVIEW
             try {
                 var lastUi = 0L
-                DashcamRuntime.withQuietLink {
-                    DashcamRuntime.fetchToFile(file, dest) { done, total ->
+                DashcamRuntime.preparePlaybackForTransfer()
+                DashcamRuntime.fetchToFile(file, dest) { done, total ->
                         val now = System.currentTimeMillis()
                         if (now - lastUi < 200 && (total <= 0L || done < total)) return@fetchToFile
                         lastUi = now
                         val progress = com.niasand.dashcamlite.protocol.downloadProgress(done, total, file.size)
                         scope.launch(Dispatchers.Main) { onProgress(progress) }
                     }
-                }
             } finally {
                 DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.NONE
             }
@@ -582,15 +686,6 @@ class DashcamViewModel : ViewModel() {
                 liveUrl = "",
                 recording = recording ?: (resume && state.connected),
             )
-        }
-    }
-
-    fun resumeAfterFiles() {
-        if (!state.connected) return
-        scope.launch {
-            withContext(Dispatchers.IO) { runCatching { DashcamRuntime.resumeAfterFiles() } }
-            val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
-            state = state.copy(recording = recording ?: (!DashcamRuntime.userStopped && state.connected))
         }
     }
 
