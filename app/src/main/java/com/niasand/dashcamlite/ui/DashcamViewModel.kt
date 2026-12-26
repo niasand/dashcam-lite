@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,6 +71,9 @@ class DashcamViewModel : ViewModel() {
     private val scopeJob = SupervisorJob()
     private val connectGeneration = AtomicInteger(0)
     private val disconnecting = AtomicBoolean(false)
+    private val filesTabEpoch = AtomicInteger(0)
+    private var leaveFilesResumeJob: Job? = null
+    @Volatile var currentMainTab: String = "连接"
     private val scope = CoroutineScope(
         scopeJob + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
             com.niasand.dashcamlite.protocol.DashcamLog.e("coroutine", "未捕获异常", error)
@@ -222,8 +227,63 @@ class DashcamViewModel : ViewModel() {
         }
     }
 
+    fun onMainTabSelected(previousLabel: String, tabLabel: String, fromPreview: Boolean = false) {
+        currentMainTab = tabLabel
+        com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "切页 $previousLabel -> $tabLabel")
+        when {
+            tabLabel == "文件" -> enterFilesTab(fromPreview)
+            previousLabel == "文件" && tabLabel != "文件" && tabLabel != "预览" -> leaveFilesTab(tabLabel)
+            previousLabel == "预览" && tabLabel != "预览" -> leavePreview(tabLabel)
+        }
+        if (tabLabel == "预览") openPreview()
+        if (tabLabel == "设置") loadSettings()
+    }
+
+    private fun enterFilesTab(fromPreview: Boolean = false) {
+        filesTabEpoch.incrementAndGet()
+        leaveFilesResumeJob?.cancel()
+        leaveFilesResumeJob = null
+        ThumbLoader.cancelRemoteLoads()
+        loadFiles(state.kind, fromPreview = fromPreview)
+    }
+
+    private fun leaveFilesTab(destination: String) {
+        currentMainTab = destination
+        scheduleResumeAfterFiles()
+    }
+
+    private fun scheduleResumeAfterFiles() {
+        if (!state.connected) return
+        val epochAtSchedule = filesTabEpoch.get()
+        leaveFilesResumeJob?.cancel()
+        leaveFilesResumeJob = scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    DashcamRuntime.resumeAfterFilesIf {
+                        mayResumeAfterLeavingFiles(epochAtSchedule)
+                    }
+                }
+            }
+            if (!isActive) return@launch
+            val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
+            state = state.copy(
+                recording = recording ?: (mayResumeAfterLeavingFiles(epochAtSchedule) && state.connected),
+            )
+        }
+    }
+
+    private fun mayResumeAfterLeavingFiles(epochAtSchedule: Int): Boolean {
+        if (filesTabEpoch.get() != epochAtSchedule) return false
+        if (currentMainTab == "文件") return false
+        if (DashcamRuntime.transferOwner != com.niasand.dashcamlite.session.TransferOwner.NONE) return false
+        if (state.busy) return false
+        if (DashcamRuntime.disconnecting) return false
+        return true
+    }
+
     fun loadFiles(kind: MediaKind, fromPreview: Boolean = false) {
         crumb("读取文件列表 $kind")
+        ThumbLoader.cancelRemoteLoads()
         if (!state.connected) {
             state = state.copy(kind = kind, files = emptyList(), status = "未连接，文件列表为空。")
             return
@@ -274,6 +334,7 @@ class DashcamViewModel : ViewModel() {
     fun downloadSelected() {
         val chosen = state.files.filter { it.url in state.selected }
         if (chosen.isEmpty()) return
+        ThumbLoader.cancelRemoteLoads()
         crumb("开始下载 ${chosen.size} 个文件")
         scope.launch {
             val rows = chosen.map { DownloadRow(it.name, 0f, false, null) }.toMutableList()
@@ -484,6 +545,7 @@ class DashcamViewModel : ViewModel() {
     }
 
     fun openPreview() {
+        ThumbLoader.cancelRemoteLoads()
         crumb("打开或重试实时画面")
         if (!state.connected) {
             state = state.copy(previewError = "还没有连接记录仪，实时画面无法打开。")
@@ -590,6 +652,7 @@ class DashcamViewModel : ViewModel() {
         com.niasand.dashcamlite.protocol.DashcamLog.i("preview", "开始准备 ${file.name} 列表大小=${file.size}")
         val complete = dest.exists() && file.size > 0 && dest.length() == file.size
         if (!complete) {
+            ThumbLoader.cancelRemoteLoads()
             DashcamRuntime.transferOwner = com.niasand.dashcamlite.session.TransferOwner.PREVIEW
             try {
                 var lastUi = 0L
@@ -623,15 +686,6 @@ class DashcamViewModel : ViewModel() {
                 liveUrl = "",
                 recording = recording ?: (resume && state.connected),
             )
-        }
-    }
-
-    fun resumeAfterFiles() {
-        if (!state.connected) return
-        scope.launch {
-            withContext(Dispatchers.IO) { runCatching { DashcamRuntime.resumeAfterFiles() } }
-            val recording = withContext(Dispatchers.IO) { DashcamRuntime.recordingNow() }
-            state = state.copy(recording = recording ?: (!DashcamRuntime.userStopped && state.connected))
         }
     }
 

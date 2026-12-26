@@ -177,12 +177,29 @@ object DashcamRuntime {
     }
 
     fun resumeAfterFiles() {
+        resumeAfterFilesIf { true }
+    }
+
+    /** 在排队拿到锁后仍会再次检查 [shouldProceed]，避免用户已回到文件页仍发 3001/2001。 */
+    fun resumeAfterFilesIf(shouldProceed: () -> Boolean) {
         if (!allowAutoResume(userStopped)) {
             DashcamLog.i("record", "离开文件页，用户已停录，不恢复录像")
             return
         }
+        if (!shouldProceed()) {
+            DashcamLog.i("record", "离开文件页恢复录像已跳过（页面或传输状态已变化）")
+            return
+        }
         withCamera {
+            if (!shouldProceed()) {
+                DashcamLog.i("record", "离开文件页恢复录像已取消（拿到锁后校验未通过）")
+                return@withCamera
+            }
             val current = client ?: return@withCamera
+            if (!shouldProceed()) {
+                DashcamLog.i("record", "离开文件页恢复录像已取消（发送前校验未通过）")
+                return@withCamera
+            }
             DashcamLog.i("record", "离开文件页，恢复录像")
             current.resumeRecording()
             inPlayback = false

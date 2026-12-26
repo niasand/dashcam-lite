@@ -86,16 +86,8 @@ fun DashcamLiteApp(model: DashcamViewModel) {
                             onClick = {
                                 val previous = tab
                                 tab = item
-                                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "切页 ${previous.label} -> ${item.label}")
-                                if (previous == Tab.Preview && item == Tab.Files) {
-                                    model.loadFiles(state.kind, fromPreview = true)
-                                } else {
-                                    if (previous == Tab.Preview && item != Tab.Preview) model.leavePreview(item.label)
-                                    if (previous == Tab.Files && item != Tab.Files && item != Tab.Preview) model.resumeAfterFiles()
-                                    if (item == Tab.Files) model.loadFiles(state.kind)
-                                }
-                                if (item == Tab.Preview) model.openPreview()
-                                if (item == Tab.Settings) model.loadSettings()
+                                val fromPreview = previous == Tab.Preview && item == Tab.Files
+                                model.onMainTabSelected(previous.label, item.label, fromPreview = fromPreview)
                             },
                             icon = {
                                 Icon(
@@ -317,9 +309,13 @@ private fun fileMeta(file: MediaFile): String {
 @Composable
 private fun FileThumb(file: MediaFile, vendor: String, host: String, fill: Boolean) {
     val context = LocalContext.current
+    val placeholder = remember(file.url, vendor) {
+        ThumbLoader.showsVideoPlaceholder(file, vendor, context.cacheDir)
+    }
     var bitmap by remember(file.url, vendor) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var failed by remember(file.url, vendor) { mutableStateOf(false) }
     LaunchedEffect(file.url, vendor, host) {
+        if (placeholder) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             ThumbLoader.load(context.cacheDir, vendor, host, file)
         }
@@ -335,8 +331,28 @@ private fun FileThumb(file: MediaFile, vendor: String, host: String, fill: Boole
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+            placeholder -> VideoPlaceholderCard(fill)
             failed -> Text(if (fill) "无缩略图" else "无图", color = Color(0xFF9BB4C8), maxLines = 2)
             else -> Text("…", color = Color(0xFF9BB4C8))
+        }
+    }
+}
+
+@Composable
+private fun VideoPlaceholderCard(fill: Boolean) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Icon(
+            Icons.Default.VideoLibrary,
+            contentDescription = "录像",
+            tint = Color(0xFF7AA8CC),
+            modifier = Modifier.size(if (fill) 48.dp else 28.dp),
+        )
+        if (fill) {
+            Text("录像", color = Color(0xFF9BB4C8), maxLines = 1)
         }
     }
 }
