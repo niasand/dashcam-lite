@@ -59,6 +59,11 @@ data class UiState(
     val previewError: String? = null,
     val openFile: MediaFile? = null,
     val fileViewMode: FileViewMode = FileViewMode.PREVIEW,
+    val webhookUrl: String = com.niasand.dashcamlite.log.WebhookLogSettings.DEFAULT_WEBHOOK_URL,
+    val logUploadBusy: Boolean = false,
+    val logUploadMessage: String? = null,
+    val showWebhookSecretPrompt: Boolean = false,
+    val pendingLogUploadNote: String = "",
 )
 
 class DashcamViewModel : ViewModel() {
@@ -68,6 +73,7 @@ class DashcamViewModel : ViewModel() {
     private lateinit var gallery: GalleryStore
     private lateinit var app: Context
     private lateinit var viewModes: FileViewModeStore
+    private lateinit var webhookSettings: com.niasand.dashcamlite.log.WebhookLogSettings
     private val scopeJob = SupervisorJob()
     private val connectGeneration = AtomicInteger(0)
     private val disconnecting = AtomicBoolean(false)
@@ -96,6 +102,8 @@ class DashcamViewModel : ViewModel() {
         wifi = WifiBinder(app)
         gallery = GalleryStore(app)
         viewModes = FileViewModeStore(app)
+        webhookSettings = com.niasand.dashcamlite.log.WebhookLogSettings(app)
+        state = state.copy(webhookUrl = webhookSettings.webhookUrl())
         DashcamRuntime.beforeLink = { wifi.reclaim() }
         DashcamRuntime.localIp = { wifi.localIpv4() }
         DashcamRuntime.onSessionLost = { reason ->
@@ -716,6 +724,67 @@ class DashcamViewModel : ViewModel() {
             vendor = state.vendor,
             firmware = state.firmware,
         )
+    }
+
+    fun updateWebhookUrl(value: String) {
+        state = state.copy(webhookUrl = value)
+    }
+
+    fun persistWebhookUrl() {
+        webhookSettings.setWebhookUrl(state.webhookUrl)
+        state = state.copy(status = "Webhook 地址已保存")
+    }
+
+    fun clearWebhookSecret() {
+        webhookSettings.clearSecret()
+        state = state.copy(status = "Webhook 密钥已清空")
+    }
+
+    fun saveWebhookSecret(secret: String) {
+        webhookSettings.setBearerSecret(secret)
+        val note = state.pendingLogUploadNote
+        state = state.copy(showWebhookSecretPrompt = false, pendingLogUploadNote = "")
+        uploadLog(note, secretOverride = secret)
+    }
+
+    fun dismissWebhookSecretPrompt() {
+        state = state.copy(showWebhookSecretPrompt = false, pendingLogUploadNote = "")
+    }
+
+    fun uploadLog(note: String = "", secretOverride: String? = null) {
+        crumb("一键上传日志")
+        if (secretOverride == null && com.niasand.dashcamlite.protocol.webhookSecretMissing(webhookSettings.bearerSecret())) {
+            state = state.copy(
+                showWebhookSecretPrompt = true,
+                pendingLogUploadNote = note,
+                logUploadMessage = null,
+            )
+            return
+        }
+        scope.launch {
+            state = state.copy(logUploadBusy = true, logUploadMessage = "正在上传日志…")
+            val result = withContext(Dispatchers.IO) {
+                com.niasand.dashcamlite.log.LogWebhookUploader(app).upload(note, secretOverride)
+            }
+            when (result) {
+                is com.niasand.dashcamlite.log.LogUploadResult.Success -> state = state.copy(
+                    logUploadBusy = false,
+                    logUploadMessage = result.message,
+                    status = result.message,
+                )
+                is com.niasand.dashcamlite.log.LogUploadResult.NeedSecret -> state = state.copy(
+                    logUploadBusy = false,
+                    showWebhookSecretPrompt = true,
+                    pendingLogUploadNote = note,
+                    logUploadMessage = result.message,
+                )
+                is com.niasand.dashcamlite.log.LogUploadResult.Failure -> state = state.copy(
+                    logUploadBusy = false,
+                    logUploadMessage = result.message,
+                    status = result.message,
+                )
+            }
+        }
     }
 
     fun hintForSsid(ssid: String): String = when {
