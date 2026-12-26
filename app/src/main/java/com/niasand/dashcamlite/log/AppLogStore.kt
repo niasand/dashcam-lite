@@ -77,6 +77,12 @@ object AppLogStore {
         return out
     }
 
+    /** 完整诊断日志 UTF-8（含快照头），供上传 Webhook。 */
+    fun fullDiagnosticUtf8(): ByteArray {
+        flush()
+        return mergedFile().readBytes()
+    }
+
     fun share(context: Context) {
         flush()
         val file = mergedFile()

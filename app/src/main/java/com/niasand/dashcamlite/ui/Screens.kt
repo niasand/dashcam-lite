@@ -86,16 +86,8 @@ fun DashcamLiteApp(model: DashcamViewModel) {
                             onClick = {
                                 val previous = tab
                                 tab = item
-                                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "切页 ${previous.label} -> ${item.label}")
-                                if (previous == Tab.Preview && item == Tab.Files) {
-                                    model.loadFiles(state.kind, fromPreview = true)
-                                } else {
-                                    if (previous == Tab.Preview && item != Tab.Preview) model.leavePreview(item.label)
-                                    if (previous == Tab.Files && item != Tab.Files && item != Tab.Preview) model.resumeAfterFiles()
-                                    if (item == Tab.Files) model.loadFiles(state.kind)
-                                }
-                                if (item == Tab.Preview) model.openPreview()
-                                if (item == Tab.Settings) model.loadSettings()
+                                val fromPreview = previous == Tab.Preview && item == Tab.Files
+                                model.onMainTabSelected(previous.label, item.label, fromPreview = fromPreview)
                             },
                             icon = {
                                 Icon(
@@ -148,7 +140,7 @@ private fun ConnectScreen(state: UiState, model: DashcamViewModel, padding: Padd
         } else {
             Text("当前未连接。连接成功后可以预览、下载照片和视频。", color = Color(0xFF9BB4C8))
         }
-        LogActions()
+        LogActions(state, model)
     }
 }
 
@@ -317,9 +309,13 @@ private fun fileMeta(file: MediaFile): String {
 @Composable
 private fun FileThumb(file: MediaFile, vendor: String, host: String, fill: Boolean) {
     val context = LocalContext.current
+    val placeholder = remember(file.url, vendor) {
+        ThumbLoader.showsVideoPlaceholder(file, vendor, context.cacheDir)
+    }
     var bitmap by remember(file.url, vendor) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var failed by remember(file.url, vendor) { mutableStateOf(false) }
     LaunchedEffect(file.url, vendor, host) {
+        if (placeholder) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             ThumbLoader.load(context.cacheDir, vendor, host, file)
         }
@@ -335,8 +331,28 @@ private fun FileThumb(file: MediaFile, vendor: String, host: String, fill: Boole
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+            placeholder -> VideoPlaceholderCard(fill)
             failed -> Text(if (fill) "无缩略图" else "无图", color = Color(0xFF9BB4C8), maxLines = 2)
             else -> Text("…", color = Color(0xFF9BB4C8))
+        }
+    }
+}
+
+@Composable
+private fun VideoPlaceholderCard(fill: Boolean) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Icon(
+            Icons.Default.VideoLibrary,
+            contentDescription = "录像",
+            tint = Color(0xFF7AA8CC),
+            modifier = Modifier.size(if (fill) 48.dp else 28.dp),
+        )
+        if (fill) {
+            Text("录像", color = Color(0xFF9BB4C8), maxLines = 1)
         }
     }
 }
@@ -351,16 +367,27 @@ private fun FilePreviewDialog(
 ) {
     var playError by remember(file.url) { mutableStateOf<String?>(null) }
     var localPath by remember(file.url) { mutableStateOf<String?>(null) }
+    var streamUrl by remember(file.url) { mutableStateOf<String?>(null) }
     var progress by remember(file.url) { mutableStateOf(0f) }
     val photo = file.kind == MediaKind.PHOTO ||
         file.name.endsWith(".jpg", true) ||
         file.name.endsWith(".jpeg", true)
     LaunchedEffect(file.url) {
-        val staged = runCatching { model.stageForPreview(file) { progress = it } }
-        staged.onSuccess { localPath = it }.onFailure {
-            com.niasand.dashcamlite.protocol.DashcamLog.e("preview", "预览失败 ${file.name}", it)
+        if (!photo) {
+            streamUrl = model.previewStreamUrl(file)
+            if (streamUrl != null) return@LaunchedEffect
+        }
+        try {
+            localPath = model.stageForPreview(file) { progress = it }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            return@LaunchedEffect
+        } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException || error.javaClass.simpleName.contains("LeftComposition")) {
+                return@LaunchedEffect
+            }
+            com.niasand.dashcamlite.protocol.DashcamLog.e("preview", "预览失败 ${file.name}", error)
             com.niasand.dashcamlite.protocol.DashcamLog.flush()
-            playError = explainOperation("预览 ${file.name}", vendor.ifBlank { "未知" }, host, it, DashcamLink.bound())
+            playError = explainOperation("预览 ${file.name}", vendor.ifBlank { "未知" }, host, error, DashcamLink.bound())
         }
     }
     AlertDialog(
@@ -373,13 +400,27 @@ private fun FilePreviewDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(file.url.substringAfter("://").substringBefore("/"), color = Color(0xFF9BB4C8))
                 val path = localPath
+                val remote = streamUrl
                 when {
                     playError != null -> Text(playError!!, color = Color(0xFFFFB4A8))
+                    photo && path == null -> {
+                        Text("正在从记录仪读取，准备预览… ${(progress * 100).toInt()}%", color = Color(0xFF9BB4C8))
+                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    }
+                    photo && path != null -> LocalPhoto(path)
+                    !photo && remote != null -> CameraPicture(
+                        url = remote,
+                        onError = { message ->
+                            streamUrl = null
+                            playError = "在线播放失败，可关闭后重试或等待整包缓存：$message"
+                        },
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        reportSilence = false,
+                    )
                     path == null -> {
                         Text("正在从记录仪读取，准备预览… ${(progress * 100).toInt()}%", color = Color(0xFF9BB4C8))
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                     }
-                    photo -> LocalPhoto(path)
                     else -> CameraPicture(
                         url = java.io.File(path).toURI().toString(),
                         onError = { playError = "播放失败：$it" },
@@ -462,7 +503,20 @@ private fun SettingsScreen(state: UiState, model: DashcamViewModel, padding: Pad
                 }
             }
         }
-        item { LogActions() }
+        item {
+            Text("日志上传 Webhook", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = state.webhookUrl,
+                onValueChange = model::updateWebhookUrl,
+                label = { Text("Webhook URL") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = model::persistWebhookUrl) { Text("保存地址") }
+                OutlinedButton(onClick = model::clearWebhookSecret) { Text("清空密钥") }
+            }
+        }
+        item { LogActions(state, model) }
         item {
             Text("关于", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
             Text("只保留连接记录仪、预览、回放下载和设备设置。没有广告、账号、论坛和推送。", color = Color(0xFF9BB4C8))
@@ -486,21 +540,35 @@ private fun SettingsScreen(state: UiState, model: DashcamViewModel, padding: Pad
 }
 
 @Composable
-private fun LogActions() {
+private fun LogActions(state: UiState, model: DashcamViewModel) {
     val context = LocalContext.current
     var show by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("") }
+    var showUpload by remember { mutableStateOf(false) }
+    var uploadNote by remember { mutableStateOf("") }
+    var secretDraft by remember { mutableStateOf("") }
+    var localNote by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("诊断日志", color = Color.White)
+        Button(
+            onClick = { showUpload = true },
+            enabled = !state.logUploadBusy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (state.logUploadBusy) "正在上传日志…" else "一键上传日志")
+        }
+        val uploadMsg = state.logUploadMessage
+        if (!uploadMsg.isNullOrBlank()) {
+            Text(uploadMsg, color = Color(0xFF9BB4C8))
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击分享日志")
                 runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }
-                    .onFailure { note = it.message ?: "分享失败" }
+                    .onFailure { localNote = it.message ?: "分享失败" }
             }) { Text("分享日志") }
             OutlinedButton(onClick = {
                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击保存日志")
-                note = runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
+                localNote = runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
                     .getOrElse { it.message ?: "保存失败" }
             }) { Text("保存日志") }
         }
@@ -509,10 +577,10 @@ private fun LogActions() {
             OutlinedButton(onClick = {
                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击清空日志")
                 com.niasand.dashcamlite.log.AppLogStore.clear()
-                note = "日志已清空"
+                localNote = "日志已清空"
             }) { Text("清空日志") }
         }
-        if (note.isNotBlank()) Text(note, color = Color(0xFF9BB4C8))
+        if (localNote.isNotBlank()) Text(localNote, color = Color(0xFF9BB4C8))
     }
     if (show) {
         AlertDialog(
@@ -520,6 +588,55 @@ private fun LogActions() {
             title = { Text("最近日志") },
             text = { Text(com.niasand.dashcamlite.log.AppLogStore.recentText().ifBlank { "还没有日志" }) },
             confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } },
+        )
+    }
+    if (showUpload) {
+        AlertDialog(
+            onDismissRequest = { showUpload = false },
+            title = { Text("一键上传日志") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("日志会经蜂窝网（若已连记录仪 Wi-Fi）直传 Webhook，不含 Wi-Fi 密码。", color = Color(0xFF9BB4C8))
+                    OutlinedTextField(
+                        value = uploadNote,
+                        onValueChange = { uploadNote = it },
+                        label = { Text("备注（可选）") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUpload = false
+                    model.uploadLog(uploadNote)
+                    uploadNote = ""
+                }) { Text("上传") }
+            },
+            dismissButton = { TextButton(onClick = { showUpload = false }) { Text("取消") } },
+        )
+    }
+    if (state.showWebhookSecretPrompt) {
+        AlertDialog(
+            onDismissRequest = model::dismissWebhookSecretPrompt,
+            title = { Text("Webhook 密钥") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("密钥只保存在本机，不会写入应用安装包。", color = Color(0xFF9BB4C8))
+                    OutlinedTextField(
+                        value = secretDraft,
+                        onValueChange = { secretDraft = it },
+                        label = { Text("Bearer 密钥") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.saveWebhookSecret(secretDraft)
+                    secretDraft = ""
+                }) { Text("保存并上传") }
+            },
+            dismissButton = { TextButton(onClick = model::dismissWebhookSecretPrompt) { Text("取消") } },
         )
     }
 }

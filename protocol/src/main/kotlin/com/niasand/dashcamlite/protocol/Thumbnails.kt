@@ -22,6 +22,10 @@ fun isJpegMagic(magic: ByteArray): Boolean =
         magic[1] == 0xD8.toByte() &&
         magic[2] == 0xFF.toByte()
 
+/** MPEG-TS 188 字节包以 0x47 同步。 */
+fun isMpegTsMagic(magic: ByteArray): Boolean =
+    magic.isNotEmpty() && magic[0] == 0x47.toByte()
+
 fun isPngMagic(magic: ByteArray): Boolean =
     magic.size >= 4 &&
         magic[0] == 0x89.toByte() &&
@@ -43,6 +47,7 @@ fun thumbPlan(contentLength: Long?, magic: ByteArray): ThumbPlan {
             else -> ThumbPlan.INLINE
         }
     }
+    if (isMpegTsMagic(magic)) return ThumbPlan.SKIP
     if (magic.size >= 3) return ThumbPlan.EMBEDDED
     return ThumbPlan.SKIP
 }

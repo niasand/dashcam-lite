@@ -14,6 +14,7 @@ import com.niasand.dashcamlite.protocol.DashcamLog
 import com.niasand.dashcamlite.protocol.dashcamWifiMatches
 import com.niasand.dashcamlite.protocol.usableDashcamNetwork
 import java.net.Inet4Address
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 记录仪热点经常没有互联网。请求里去掉 INTERNET 能力，这样没声明上网能力的热点也能匹配；
@@ -28,6 +29,7 @@ class WifiBinder(context: Context) {
     private var targetHost: String = ""
     private var targetSsid: String = ""
     private var bindEpoch = 0
+    private val bindDelivered = AtomicBoolean(false)
 
     fun rememberTarget(host: String, ssid: String) {
         targetHost = host.trim()
@@ -36,6 +38,7 @@ class WifiBinder(context: Context) {
 
     fun bindExistingWifi(onReady: (String?) -> Unit, onLost: (String) -> Unit) {
         release("rebind")
+        bindDelivered.set(false)
         logNetworks("绑定前")
         val request = wifiRequest()
         val created = object : ConnectivityManager.NetworkCallback() {
@@ -70,6 +73,7 @@ class WifiBinder(context: Context) {
         }, 1500)
         main.postDelayed({
             if (epoch != bindEpoch || DashcamLink.current() != null) return@postDelayed
+            if (bindDelivered.get()) return@postDelayed
             DashcamLog.w("wifi", "等待记录仪 Wi-Fi 超时")
             if (!bindMatching(onReady)) main.post { onLost("没有绑到记录仪 Wi-Fi") }
         }, 20000)
@@ -81,6 +85,7 @@ class WifiBinder(context: Context) {
             return
         }
         release("specifier")
+        bindDelivered.set(false)
         rememberTarget(targetHost, ssid)
         val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
             if (password.isNotEmpty()) setWpa2Passphrase(password)
@@ -201,6 +206,10 @@ class WifiBinder(context: Context) {
             "wifi",
             "bindProcessToNetwork=$ok gateway=$host local=${localIpv4()} ssid=${currentSsid()} caps=${capsText(network)}",
         )
+        if (!bindDelivered.compareAndSet(false, true)) {
+            DashcamLog.i("wifi", "忽略重复 onReady gateway=$host")
+            return
+        }
         main.post { onReady(host) }
     }
 
