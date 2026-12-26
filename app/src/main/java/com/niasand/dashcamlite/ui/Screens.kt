@@ -45,10 +45,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +64,9 @@ import com.niasand.dashcamlite.net.DashcamLink
 import com.niasand.dashcamlite.protocol.MediaFile
 import com.niasand.dashcamlite.protocol.MediaKind
 import com.niasand.dashcamlite.protocol.explainOperation
+import com.niasand.dashcamlite.session.DashcamRuntime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class Tab(val label: String) { Connect("连接"), Preview("预览"), Files("文件"), Settings("设置") }
@@ -243,7 +247,7 @@ private fun FilesScreen(state: UiState, model: DashcamViewModel, padding: Paddin
 private fun FilePreviewGrid(state: UiState, model: DashcamViewModel, modifier: Modifier) {
     LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(state.files, key = { it.url }) { file ->
-            Column(Modifier.clickable { model.showFile(file) }) {
+            Column(Modifier.clickable(enabled = !state.busy) { model.showFile(file) }) {
                 BoxWithCheckbox(file, model) {
                     FileThumb(file, state.vendor, state.host, fill = true)
                 }
@@ -266,7 +270,7 @@ private fun FileNameList(state: UiState, model: DashcamViewModel, modifier: Modi
             ) {
                 Checkbox(checked = file.url in state.selected, onCheckedChange = { model.toggle(file) })
                 FileThumb(file, state.vendor, state.host, fill = false)
-                Column(Modifier.weight(1f).clickable { model.showFile(file) }) {
+                Column(Modifier.weight(1f).clickable(enabled = !state.busy) { model.showFile(file) }) {
                     Text(file.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(fileMeta(file), color = Color(0xFF9BB4C8))
                     DownloadNote(state, file.name)
@@ -408,15 +412,24 @@ private fun FilePreviewDialog(
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                     }
                     photo && path != null -> LocalPhoto(path)
-                    !photo && remote != null -> CameraPicture(
-                        url = remote,
-                        onError = { message ->
-                            streamUrl = null
-                            playError = "在线播放失败，可关闭后重试或等待整包缓存：$message"
-                        },
-                        modifier = Modifier.fillMaxWidth().height(220.dp),
-                        reportSilence = false,
-                    )
+                    !photo && remote != null -> {
+                        DisposableEffect(remote) {
+                            DashcamRuntime.onlinePreviewActive = true
+                            onDispose {
+                                DashcamRuntime.onlinePreviewActive = false
+                                DashcamLink.cancelActive()
+                            }
+                        }
+                        CameraPicture(
+                            url = remote,
+                            onError = { message ->
+                                streamUrl = null
+                                playError = "在线播放失败，可关闭后重试或等待整包缓存：$message"
+                            },
+                            modifier = Modifier.fillMaxWidth().height(220.dp),
+                            reportSilence = false,
+                        )
+                    }
                     path == null -> {
                         Text("正在从记录仪读取，准备预览… ${(progress * 100).toInt()}%", color = Color(0xFF9BB4C8))
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
@@ -542,7 +555,9 @@ private fun SettingsScreen(state: UiState, model: DashcamViewModel, padding: Pad
 @Composable
 private fun LogActions(state: UiState, model: DashcamViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var show by remember { mutableStateOf(false) }
+    var recentLog by remember { mutableStateOf("") }
     var showUpload by remember { mutableStateOf(false) }
     var uploadNote by remember { mutableStateOf("") }
     var secretDraft by remember { mutableStateOf("") }
@@ -563,17 +578,32 @@ private fun LogActions(state: UiState, model: DashcamViewModel) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击分享日志")
-                runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }
-                    .onFailure { localNote = it.message ?: "分享失败" }
+                scope.launch {
+                    val error = withContext(Dispatchers.IO) {
+                        runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }.exceptionOrNull()
+                    }
+                    if (error != null) localNote = error.message ?: "分享失败"
+                }
             }) { Text("分享日志") }
             OutlinedButton(onClick = {
                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击保存日志")
-                localNote = runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
-                    .getOrElse { it.message ?: "保存失败" }
+                scope.launch {
+                    localNote = withContext(Dispatchers.IO) {
+                        runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
+                            .getOrElse { it.message ?: "保存失败" }
+                    }
+                }
             }) { Text("保存日志") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { show = true }) { Text("查看最近日志") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    recentLog = withContext(Dispatchers.IO) {
+                        com.niasand.dashcamlite.log.AppLogStore.recentText().ifBlank { "还没有日志" }
+                    }
+                    show = true
+                }
+            }) { Text("查看最近日志") }
             OutlinedButton(onClick = {
                 com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击清空日志")
                 com.niasand.dashcamlite.log.AppLogStore.clear()
@@ -586,7 +616,7 @@ private fun LogActions(state: UiState, model: DashcamViewModel) {
         AlertDialog(
             onDismissRequest = { show = false },
             title = { Text("最近日志") },
-            text = { Text(com.niasand.dashcamlite.log.AppLogStore.recentText().ifBlank { "还没有日志" }) },
+            text = { Text(recentLog.ifBlank { "还没有日志" }) },
             confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } },
         )
     }

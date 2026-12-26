@@ -19,6 +19,25 @@ data class LogUploadPackage(
 
 fun webhookSecretMissing(secret: String?): Boolean = secret.isNullOrBlank()
 
+fun webhookUrlProblem(url: String): String? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return "请填写 Webhook 地址"
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return "Webhook 地址无效"
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme != "https" && scheme != "http") return "Webhook 地址必须是 http 或 https"
+    if (uri.host.isNullOrBlank()) return "Webhook 地址缺少主机名"
+    return null
+}
+
+/**
+ * 已绑定记录仪 Wi-Fi 时，上传只能走蜂窝网。
+ * 蜂窝要不到就失败，不要回退到进程当前绑定的无网热点。
+ */
+fun uploadMustUseCellular(dashcamBound: Boolean): Boolean = dashcamBound
+
+fun cellularUploadUnavailableMessage(): String =
+    "需要开启移动数据，或先断开记录仪 Wi-Fi 后再上传日志。"
+
 fun newLogUploadId(now: Date = Date(), randomHex: String = randomLogSuffix()): String {
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(now)
     return "dc-$stamp-$randomHex"

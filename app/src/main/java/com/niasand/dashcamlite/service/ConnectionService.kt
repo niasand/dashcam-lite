@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.niasand.dashcamlite.MainActivity
 import com.niasand.dashcamlite.R
@@ -30,9 +32,13 @@ class ConnectionService : Service() {
         DashcamLog.i("service", "onStartCommand action=${intent?.action} flags=$flags startId=$startId")
         if (intent?.action == ACTION_STOP) {
             running = false
-            DashcamRuntime.disconnect(sendResume = true)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            Thread({
+                runCatching { DashcamRuntime.disconnect(sendResume = true) }
+                Handler(Looper.getMainLooper()).post {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }, "dashcam-service-stop").start()
             return START_NOT_STICKY
         }
         val notice = notification()
@@ -47,13 +53,21 @@ class ConnectionService : Service() {
             DashcamLog.e("service", "startForeground 失败", error)
             AppLogStore.flush()
         }
+        if (DashcamRuntime.client == null) {
+            DashcamLog.w("service", "服务重启时没有活动会话，自行停止")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         DashcamLog.w("service", "onTaskRemoved，准备恢复录像并停止服务")
-        DashcamRuntime.resumeForProcessEnd()
-        AppLogStore.flush()
+        Thread({
+            runCatching { DashcamRuntime.resumeForProcessEnd() }
+            AppLogStore.flush()
+        }, "dashcam-task-removed").start()
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
@@ -61,8 +75,10 @@ class ConnectionService : Service() {
     override fun onDestroy() {
         running = false
         DashcamLog.w("service", "ConnectionService onDestroy")
-        DashcamRuntime.resumeForProcessEnd()
-        AppLogStore.flush()
+        Thread({
+            runCatching { DashcamRuntime.resumeForProcessEnd() }
+            AppLogStore.flush()
+        }, "dashcam-service-destroy").start()
         super.onDestroy()
     }
 
@@ -96,7 +112,18 @@ class ConnectionService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, ConnectionService::class.java)
-            context.startForegroundService(intent)
+            try {
+                context.startForegroundService(intent)
+            } catch (error: Exception) {
+                val denied = Build.VERSION.SDK_INT >= 31 &&
+                    error.javaClass.name.contains("ForegroundServiceStartNotAllowedException")
+                DashcamLog.e(
+                    "service",
+                    if (denied) "后台无法启动连接服务，请回到应用前台保持连接" else "启动连接服务失败",
+                    error,
+                )
+                AppLogStore.flush()
+            }
         }
 
         fun stop(context: Context) {

@@ -1,6 +1,7 @@
 package com.niasand.dashcamlite.protocol
 
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -125,6 +126,38 @@ class RotatingLog(
 
     @Synchronized
     fun mergedText(): String = files().joinToString("\n") { it.readText() }
+
+    /** 只读各轮转文件尾部，避免把整份约 18 MB 日志一次性读进内存。 */
+    @Synchronized
+    fun tailBytes(maxBytes: Int): ByteArray {
+        if (maxBytes <= 0) return ByteArray(0)
+        val chunks = ArrayDeque<ByteArray>()
+        var remaining = maxBytes
+        for (file in files().asReversed()) {
+            if (remaining <= 0) break
+            val length = file.length()
+            if (length <= 0L) continue
+            val take = minOf(length, remaining.toLong()).toInt()
+            val buf = ByteArray(take)
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(length - take)
+                raf.readFully(buf)
+            }
+            chunks.addFirst(buf)
+            remaining -= take
+        }
+        if (chunks.isEmpty()) return ByteArray(0)
+        val out = ByteArray(chunks.sumOf { it.size })
+        var offset = 0
+        for (chunk in chunks) {
+            System.arraycopy(chunk, 0, out, offset, chunk.size)
+            offset += chunk.size
+        }
+        return out
+    }
+
+    @Synchronized
+    fun tailText(maxBytes: Int): String = tailBytes(maxBytes).toString(Charsets.UTF_8)
 
     @Synchronized
     fun clear() {

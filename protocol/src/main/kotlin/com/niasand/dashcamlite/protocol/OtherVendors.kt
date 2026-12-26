@@ -540,28 +540,46 @@ class JieliClient(override val host: String, private val http: HttpTransport) : 
                 .order(ByteOrder.LITTLE_ENDIAN).getInt(0)
         }
 
+        const val MAX_JIELI_TOPIC_BYTES = 256
+        const val MAX_JIELI_BODY_BYTES = 1_048_576
+
+        fun jieliFrameLengthProblem(topicLen: Int, bodyLen: Int): String? {
+            if (topicLen < 0 || topicLen > MAX_JIELI_TOPIC_BYTES) return "topicLen=$topicLen"
+            if (bodyLen < 0 || bodyLen > MAX_JIELI_BODY_BYTES) return "bodyLen=$bodyLen"
+            return null
+        }
+
         fun readFrame(socket: Socket): String {
             val input = socket.getInputStream()
             val header = ByteArray(4)
             if (input.readNBytes(header, 0, 4) < 4) return ""
             val topicLen = readShortLe(input)
+            if (topicLen < 0 || topicLen > MAX_JIELI_TOPIC_BYTES) {
+                DashcamLog.w("jieli", "丢弃畸形帧 topicLen=$topicLen")
+                return ""
+            }
             val topic = ByteArray(topicLen)
-            input.readNBytes(topic, 0, topicLen)
+            if (topicLen > 0 && input.readNBytes(topic, 0, topicLen) < topicLen) return ""
             val bodyLen = readIntLe(input)
+            val problem = jieliFrameLengthProblem(topicLen, bodyLen)
+            if (problem != null) {
+                DashcamLog.w("jieli", "丢弃畸形帧 $problem")
+                return ""
+            }
             val body = ByteArray(bodyLen)
-            if (bodyLen > 0) input.readNBytes(body, 0, bodyLen)
+            if (bodyLen > 0 && input.readNBytes(body, 0, bodyLen) < bodyLen) return ""
             return String(body, Charsets.UTF_8)
         }
 
         private fun readShortLe(input: java.io.InputStream): Int {
             val b = ByteArray(2)
-            input.readNBytes(b, 0, 2)
+            if (input.readNBytes(b, 0, 2) < 2) return -1
             return (b[0].toInt() and 0xFF) or ((b[1].toInt() and 0xFF) shl 8)
         }
 
         private fun readIntLe(input: java.io.InputStream): Int {
             val b = ByteArray(4)
-            input.readNBytes(b, 0, 4)
+            if (input.readNBytes(b, 0, 4) < 4) return -1
             return (b[0].toInt() and 0xFF) or
                 ((b[1].toInt() and 0xFF) shl 8) or
                 ((b[2].toInt() and 0xFF) shl 16) or

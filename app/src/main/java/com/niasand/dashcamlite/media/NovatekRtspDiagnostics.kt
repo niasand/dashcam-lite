@@ -10,26 +10,44 @@ import java.io.PrintWriter
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
 /** 实车排障：把 Novatek RTSP 握手与 PLAY 变体重试写入 RotatingLog。 */
 object NovatekRtspDiagnostics {
+    private val running = AtomicBoolean(false)
+    private const val TOTAL_TIMEOUT_MS = 12_000L
+
     fun logPlayFailure(url: String) {
-        val network = DashcamLink.current() ?: run {
-            DashcamLog.w("rtsp", "诊断跳过：未绑定网络 $url")
+        if (!running.compareAndSet(false, true)) {
+            DashcamLog.i("rtsp", "诊断已在进行，忽略重复请求 $url")
             return
         }
-        runCatching { probe(network, url) }.onFailure {
-            DashcamLog.w("rtsp", "诊断异常 ${it.javaClass.simpleName}: ${it.message}")
+        thread(name = "dashcam-rtsp-diag", isDaemon = true) {
+            try {
+                val network = DashcamLink.current() ?: run {
+                    DashcamLog.w("rtsp", "诊断跳过：未绑定网络 $url")
+                    return@thread
+                }
+                val deadline = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
+                runCatching { probe(network, url, deadline) }.onFailure {
+                    DashcamLog.w("rtsp", "诊断异常 ${it.javaClass.simpleName}: ${it.message}")
+                }
+            } finally {
+                running.set(false)
+            }
         }
     }
 
-    private fun probe(network: Network, url: String) {
+    private fun probe(network: Network, url: String, deadline: Long) {
         val uri = URI(url)
         val host = uri.host ?: return
         val port = if (uri.port > 0) uri.port else 554
         Socket().use { socket ->
             network.bindSocket(socket)
-            socket.connect(InetSocketAddress(host, port), 5_000)
-            socket.soTimeout = 6_000
+            val remain = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+            socket.connect(InetSocketAddress(host, port), minOf(5_000, remain))
+            socket.soTimeout = minOf(6_000, (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1))
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
             val writer = PrintWriter(socket.getOutputStream(), true)
             var seq = 1
@@ -99,6 +117,10 @@ object NovatekRtspDiagnostics {
             playTargets += trackUrl.trimEnd('/')
 
             for (target in playTargets) {
+                if (System.currentTimeMillis() >= deadline) {
+                    DashcamLog.w("rtsp", "诊断超时，停止继续 PLAY")
+                    return
+                }
                 seq = tryPlay(writer, reader, target, session, withRange = true, seq)
                 seq = tryPlay(writer, reader, target, session, withRange = false, seq)
             }
