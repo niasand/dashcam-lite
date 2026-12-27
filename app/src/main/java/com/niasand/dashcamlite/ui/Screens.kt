@@ -562,6 +562,24 @@ private fun LogActions(state: UiState, model: DashcamViewModel) {
     var uploadNote by remember { mutableStateOf("") }
     var secretDraft by remember { mutableStateOf("") }
     var localNote by remember { mutableStateOf("") }
+    fun shareLog() {
+        com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击分享日志")
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }.exceptionOrNull()
+            }
+            if (error != null) localNote = error.message ?: "分享失败"
+        }
+    }
+    fun saveLog() {
+        com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击保存日志")
+        scope.launch {
+            localNote = withContext(Dispatchers.IO) {
+                runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
+                    .getOrElse { it.message ?: "保存失败" }
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("诊断日志", color = Color.White)
         Button(
@@ -574,26 +592,6 @@ private fun LogActions(state: UiState, model: DashcamViewModel) {
         val uploadMsg = state.logUploadMessage
         if (!uploadMsg.isNullOrBlank()) {
             Text(uploadMsg, color = Color(0xFF9BB4C8))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {
-                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击分享日志")
-                scope.launch {
-                    val error = withContext(Dispatchers.IO) {
-                        runCatching { com.niasand.dashcamlite.log.AppLogStore.share(context) }.exceptionOrNull()
-                    }
-                    if (error != null) localNote = error.message ?: "分享失败"
-                }
-            }) { Text("分享日志") }
-            OutlinedButton(onClick = {
-                com.niasand.dashcamlite.protocol.DashcamLog.i("ui", "点击保存日志")
-                scope.launch {
-                    localNote = withContext(Dispatchers.IO) {
-                        runCatching { "已保存到 ${com.niasand.dashcamlite.log.AppLogStore.saveToDownloads()}" }
-                            .getOrElse { it.message ?: "保存失败" }
-                    }
-                }
-            }) { Text("保存日志") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
@@ -633,6 +631,15 @@ private fun LogActions(state: UiState, model: DashcamViewModel) {
                         label = { Text("备注（可选）") },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Text("需要本地副本时，可以分享或保存日志。", color = Color(0xFF9BB4C8))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            showUpload = false
+                            shareLog()
+                        }) { Text("分享日志") }
+                        OutlinedButton(onClick = { saveLog() }) { Text("保存日志") }
+                    }
+                    if (localNote.isNotBlank()) Text(localNote, color = Color(0xFF9BB4C8))
                 }
             },
             confirmButton = {
